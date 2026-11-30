@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/hex"
@@ -28,6 +29,8 @@ import (
 //go:embed ui/*
 var webAssets embed.FS
 
+const maxWebSessions = 128
+
 type webSession struct {
 	CSRF    string
 	Expires time.Time
@@ -49,15 +52,18 @@ type webJob struct {
 var updaterHelperPath = "/opt/sbin/hotwatcher-updater"
 
 type webUI struct {
-	config   hw.Config
-	engine   *hw.Engine
+	config hw.Config
+	engine *hw.Engine
+	hosts  map[string]bool
+	health *dashboardHealth
+
+	authMu   sync.Mutex
 	token    string
-	hosts    map[string]bool
-	mu       sync.Mutex
-	reportMu sync.Mutex
 	sessions map[string]webSession
+
+	mu       sync.Mutex
 	job      webJob
-	health   *dashboardHealth
+	reportMu sync.Mutex
 }
 
 func randomHex(bytes int) (string, error) {
@@ -175,36 +181,52 @@ func newWebUI(c hw.Config, e *hw.Engine) (*webUI, error) {
 	return &webUI{config: c, engine: e, token: token, hosts: hosts, sessions: map[string]webSession{}, health: newDashboardHealth(c, e)}, nil
 }
 
-func (w *webUI) syncToken() bool {
+// syncTokenLocked reads the token with authMu held so an older read cannot
+// replace the in-memory token after a Web UI rotation.
+func (w *webUI) syncTokenLocked() bool {
 	token, err := webToken(w.config)
 	if err != nil {
 		return false
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.token != token {
 		w.token = token
-		w.sessions = map[string]webSession{}
+		clear(w.sessions)
 	}
 	return true
 }
 
 func (w *webUI) session(r *http.Request) (webSession, bool) {
-	if !w.syncToken() {
-		return webSession{}, false
-	}
+	w.authMu.Lock()
+	defer w.authMu.Unlock()
+	return w.sessionLocked(r)
+}
+
+func (w *webUI) sessionLocked(r *http.Request) (webSession, bool) {
 	cookie, err := r.Cookie("hw_session")
-	if err != nil || len(cookie.Value) != 64 {
+	if err != nil || len(cookie.Value) != 64 || !w.syncTokenLocked() {
 		return webSession{}, false
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	s, ok := w.sessions[cookie.Value]
-	if !ok || s.Token != w.token || time.Now().After(s.Expires) {
+	if !ok || s.Token != w.token || !s.Expires.After(time.Now()) {
 		delete(w.sessions, cookie.Value)
 		return webSession{}, false
 	}
 	return s, true
+}
+
+func (w *webUI) pruneSessionsLocked(now time.Time) {
+	var oldestID string
+	var oldestExpiry time.Time
+	for id, session := range w.sessions {
+		if !session.Expires.After(now) {
+			delete(w.sessions, id)
+		} else if oldestID == "" || session.Expires.Before(oldestExpiry) {
+			oldestID, oldestExpiry = id, session.Expires
+		}
+	}
+	if len(w.sessions) >= maxWebSessions {
+		delete(w.sessions, oldestID)
+	}
 }
 
 func (w *webUI) csrfOK(r *http.Request, session webSession) bool {
@@ -254,19 +276,28 @@ func (w *webUI) handler() http.Handler {
 	for _, file := range []struct{ path, name, mime string }{
 		{"/assets/app.css", "ui/app.css", "text/css; charset=utf-8"},
 		{"/assets/app.js", "ui/app.js", "text/javascript; charset=utf-8"},
+		{"/assets/hotwatcher-flags.woff2", "ui/hotwatcher-flags.woff2", "font/woff2"},
+		{"/assets/hotwatcher-flags-OFL.txt", "ui/hotwatcher-flags-OFL.txt", "text/plain; charset=utf-8"},
 	} {
-		asset := file
-		mux.HandleFunc("GET "+asset.path, func(out http.ResponseWriter, r *http.Request) {
-			b, _ := webAssets.ReadFile(asset.name)
-			out.Header().Set("Content-Type", asset.mime)
-			_, _ = out.Write(b)
+		asset, err := webAssets.Open(file.name)
+		if err != nil {
+			continue
+		}
+		hash := sha256.New()
+		_, hashErr := io.Copy(hash, asset)
+		_ = asset.Close()
+		if hashErr != nil {
+			continue
+		}
+		etag := fmt.Sprintf(`"%x"`, hash.Sum(nil))
+		mux.HandleFunc("GET "+file.path, func(out http.ResponseWriter, r *http.Request) {
+			out.Header().Set("Cache-Control", "no-cache")
+			out.Header().Set("Content-Type", file.mime)
+			out.Header().Set("ETag", etag)
+			http.ServeFileFS(out, r, webAssets, file.name)
 		})
 	}
 	mux.HandleFunc("POST /api/login", func(out http.ResponseWriter, r *http.Request) {
-		if !w.syncToken() {
-			apiError(out, 500, "токен Web UI недоступен")
-			return
-		}
 		var input struct {
 			Token string `json:"token"`
 		}
@@ -284,14 +315,21 @@ func (w *webUI) handler() http.Handler {
 			apiError(out, 500, "не удалось создать сессию")
 			return
 		}
-		w.mu.Lock()
-		if len(input.Token) != len(w.token) || subtle.ConstantTimeCompare([]byte(input.Token), []byte(w.token)) != 1 {
-			w.mu.Unlock()
+		w.authMu.Lock()
+		if !w.syncTokenLocked() {
+			w.authMu.Unlock()
+			apiError(out, 500, "токен Web UI недоступен")
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(input.Token), []byte(w.token)) != 1 {
+			w.authMu.Unlock()
 			apiError(out, http.StatusUnauthorized, "неверный токен")
 			return
 		}
-		w.sessions[id] = webSession{CSRF: csrf, Expires: time.Now().Add(12 * time.Hour), Token: w.token}
-		w.mu.Unlock()
+		now := time.Now()
+		w.pruneSessionsLocked(now)
+		w.sessions[id] = webSession{CSRF: csrf, Expires: now.Add(12 * time.Hour), Token: w.token}
+		w.authMu.Unlock()
 		http.SetCookie(out, &http.Cookie{Name: "hw_session", Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: 12 * 3600})
 		jsonResponse(out, 200, map[string]any{"authenticated": true, "csrf": csrf})
 	})
@@ -309,9 +347,9 @@ func (w *webUI) handler() http.Handler {
 			return
 		}
 		if cookie, err := r.Cookie("hw_session"); err == nil {
-			w.mu.Lock()
+			w.authMu.Lock()
 			delete(w.sessions, cookie.Value)
-			w.mu.Unlock()
+			w.authMu.Unlock()
 		}
 		http.SetCookie(out, &http.Cookie{Name: "hw_session", Value: "", Path: "/", HttpOnly: true, MaxAge: -1})
 		jsonResponse(out, 200, map[string]bool{"ok": true})
@@ -325,15 +363,16 @@ func (w *webUI) handler() http.Handler {
 		keys, keysErr := w.engine.KeysSnapshot()
 		sites, sitesErr := w.engine.URLTestSites()
 		economy, modeErr := w.config.EconomyChecks()
+		monitor, monitorErr := w.engine.URLMonitorStatus()
 		last, lastErr := w.engine.LastURLTest()
 		recovery, recoveryErr := w.engine.RecoveryStatus()
 		warnings := []string{}
-		for _, err := range []error{statusErr, keysErr, sitesErr, modeErr, lastErr, recoveryErr} {
+		for _, err := range []error{statusErr, keysErr, sitesErr, modeErr, lastErr, recoveryErr, monitorErr} {
 			if err != nil {
 				warnings = append(warnings, err.Error())
 			}
 		}
-		jsonResponse(out, 200, map[string]any{"version": hw.Version, "status": status, "system": system, "keys": keys, "sites": sites, "economy_checks": economy, "live_probes_allowed": w.config.AllowLiveProbes, "last_test": last, "recovery": recovery, "warnings": warnings})
+		jsonResponse(out, 200, map[string]any{"version": hw.Version, "status": status, "system": system, "keys": keys, "sites": sites, "economy_checks": economy, "live_probes_allowed": true, "url_monitor": monitor, "last_test": last, "recovery": recovery, "warnings": warnings})
 	})
 	mux.HandleFunc("GET /api/job", func(out http.ResponseWriter, r *http.Request) {
 		if _, ok := w.session(r); !ok {
@@ -523,6 +562,25 @@ func (w *webUI) handler() http.Handler {
 		}
 		jsonResponse(out, 200, map[string]any{"sites": sites})
 	})
+	mux.HandleFunc("PUT /api/url-monitor", func(out http.ResponseWriter, r *http.Request) {
+		session, ok := w.session(r)
+		if !ok || !w.csrfOK(r, session) {
+			apiError(out, 403, "доступ запрещён")
+			return
+		}
+		var input struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := decodeRequest(r, &input); err != nil || input.Enabled == nil {
+			apiError(out, 400, "укажите enabled")
+			return
+		}
+		if err := w.engine.SetURLMonitor(*input.Enabled); err != nil {
+			apiError(out, 409, err.Error())
+			return
+		}
+		jsonResponse(out, 200, map[string]bool{"enabled": *input.Enabled})
+	})
 	mux.HandleFunc("PUT /api/probe-mode", func(out http.ResponseWriter, r *http.Request) {
 		session, ok := w.session(r)
 		if !ok || !w.csrfOK(r, session) {
@@ -575,18 +633,23 @@ func (w *webUI) handler() http.Handler {
 			apiError(out, 400, err.Error())
 			return
 		}
-		w.mu.Lock()
-		valid := len(input.Current) == len(w.token) && subtle.ConstantTimeCompare([]byte(input.Current), []byte(w.token)) == 1
-		w.mu.Unlock()
-		if !valid {
+		w.authMu.Lock()
+		currentSession, ok := w.sessionLocked(r)
+		if !ok || !w.csrfOK(r, currentSession) || subtle.ConstantTimeCompare([]byte(input.Current), []byte(w.token)) != 1 {
+			w.authMu.Unlock()
 			apiError(out, 403, "текущий токен неверен")
 			return
 		}
-		if err := setWebToken(w.config, input.New); err != nil {
+		err := setWebToken(w.config, input.New)
+		if err == nil && w.token != input.New {
+			w.token = input.New
+			clear(w.sessions)
+		}
+		w.authMu.Unlock()
+		if err != nil {
 			apiError(out, 400, err.Error())
 			return
 		}
-		w.syncToken()
 		jsonResponse(out, 200, map[string]bool{"changed": true})
 	})
 	mux.HandleFunc("POST /api/emergency", func(out http.ResponseWriter, r *http.Request) {
@@ -634,6 +697,10 @@ func (w *webUI) handler() http.Handler {
 			apiError(out, 400, "неизвестная команда")
 			return
 		}
+		if input.Action == "delete-emergency" && (input.Tag == "" || len(input.Tag) > 128 || strings.ContainsAny(input.Tag, "\r\n")) {
+			apiError(out, 400, "неверный тег аварийного ключа")
+			return
+		}
 		if (input.Action == "url-test" || input.Action == "select" || input.Action == "pin") && (len(input.Tag) > 128 || strings.ContainsAny(input.Tag, "\r\n")) {
 			apiError(out, 400, "неверный тег")
 			return
@@ -659,7 +726,7 @@ func (w *webUI) handler() http.Handler {
 		out.Header().Set("X-Content-Type-Options", "nosniff")
 		out.Header().Set("X-Frame-Options", "DENY")
 		out.Header().Set("Referrer-Policy", "no-referrer")
-		out.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		out.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		if !w.hosts[r.Host] {
 			http.Error(out, "invalid host", 421)
 			return
@@ -670,7 +737,7 @@ func (w *webUI) handler() http.Handler {
 
 func webActionAllowed(action string) bool {
 	switch action {
-	case "sync", "check-key", "url-test", "select", "pin", "auto", "forget-emergency",
+	case "sync", "check-key", "url-test", "select", "pin", "auto", "forget-emergency", "delete-emergency",
 		"startup-check",
 		"update-enable", "update-check", "update-install", "update-auto", "update-disable",
 		"update-pause-on", "update-pause-off", "update-download", "update-retry",
@@ -684,6 +751,17 @@ func webActionAllowed(action string) bool {
 
 func (w *webUI) runAction(id uint64, action, tag string, providers []string, autoSelect bool) {
 	defer w.health.refresh()
+	if action != "" {
+		if err := w.engine.YieldURLMonitor(); err != nil {
+			w.mu.Lock()
+			if w.job.ID == id {
+				w.job.State, w.job.Message = "failed", "Не удалось передать приоритет ручной операции"
+			}
+			w.mu.Unlock()
+			return
+		}
+	}
+
 	var report *hw.URLTestReport
 	var result any
 	var err error
@@ -719,9 +797,6 @@ func (w *webUI) runAction(id uint64, action, tag string, providers []string, aut
 	} else if action == "dns-verify" {
 		verification, verifyErr := w.engine.DNSVerify()
 		result, err = verification, verifyErr
-		if err == nil && !verification.Direct.Success && !verification.SelectedVLESS.Success {
-			err = errors.New("DNS не ответил ни через прямой, ни через выбранный VLESS-маршрут")
-		}
 	} else if action == "doctor-network" {
 		var network hw.NetworkDoctorReport
 		err = hw.WithLockWaitNamed(w.config, "web doctor-network", 30*time.Second, func() error {
@@ -818,7 +893,7 @@ func (w *webUI) runAction(id uint64, action, tag string, providers []string, aut
 								renamed++
 							}
 						}
-						result = map[string]any{"fetched_nodes": fetched, "applied_nodes": applied, "emergency_nodes": emergency, "renamed_nodes": renamed, "fetched_at": after.FetchedAt}
+						result = map[string]any{"fetched_nodes": fetched, "applied_nodes": applied, "emergency_nodes": emergency, "renamed_nodes": renamed, "fetched_at": after.FetchedAt, "skipped_tls": after.SkippedTLS}
 					}
 				}
 				return err
@@ -832,6 +907,8 @@ func (w *webUI) runAction(id uint64, action, tag string, providers []string, aut
 			case "auto":
 				_, err := w.engine.Automatic()
 				return err
+			case "delete-emergency":
+				return w.engine.DeleteEmergency(tag)
 			case "forget-emergency":
 				return w.engine.RemoveEmergency()
 			case "url-test":
@@ -866,7 +943,9 @@ func (w *webUI) runAction(id uint64, action, tag string, providers []string, aut
 			w.job.State, w.job.Message = "failed", err.Error()
 		} else {
 			w.job.State, w.job.Message = "succeeded", "Готово"
-			if action == "update-install" {
+			if action == "select" || action == "pin" {
+				w.job.Message = "Ключ выбран и закреплён. Новые соединения используют его; фоновый URL Test управляется отдельно."
+			} else if action == "update-install" {
 				w.job.Message = "Установка завершена; проверьте новую версию панели"
 			} else if action == "dns-on" || action == "dns-off" {
 				w.job.Message = "DNS-файл изменён. Проверьте xkeen -xtest и вне игры выполните xkeen -restart."

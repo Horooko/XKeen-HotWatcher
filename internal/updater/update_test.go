@@ -2,6 +2,7 @@ package updater
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -56,6 +57,46 @@ func TestVersionPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyHonorsPinChangedDuringDownload(t *testing.T) {
+	oldRoot, oldConfig := Root, ConfigPath
+	Root = t.TempDir()
+	ConfigPath = filepath.Join(Root, "updates.json")
+	t.Cleanup(func() { Root, ConfigPath = oldRoot, oldConfig })
+	if err := os.Chmod(Root, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		automatic bool
+		pin       string
+	}{
+		{name: "manual download no longer matches pin", pin: "0.2.2"},
+		{name: "automatic install pauses even when pin matches", automatic: true, pin: "0.2.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Defaults()
+			c.Mode = "auto"
+			c.PinnedVersion = tc.pin
+			if err := saveConfig(c); err != nil {
+				t.Fatal(err)
+			}
+			s := State{Installed: "0.2.0", HighWater: 2000}
+			manifest := Manifest{Version: "0.2.1", ReleaseSequence: 2001}
+			asset := Asset{SHA256: "downloaded-hash"}
+
+			err := apply(context.Background(), tc.automatic, manifest, asset, "unused", &s)
+			if err == nil || err.Error() != "version pin prevents installation of the downloaded update" {
+				t.Fatalf("apply should stop at the new pin, got %v", err)
+			}
+			if _, err := os.Lstat(journalPath()); !os.IsNotExist(err) {
+				t.Fatalf("apply touched the install journal: %v", err)
+			}
+		})
+	}
+}
+
 func TestStrictJSONRejectsDuplicate(t *testing.T) {
 	var v map[string]any
 	if e := strictJSON([]byte(`{"a":1,"a":2}`), &v); e == nil {

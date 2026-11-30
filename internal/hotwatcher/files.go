@@ -95,6 +95,13 @@ func privateDir(path string) error {
 // Atomic file replacement on the same filesystem. A directory fsync follows rename.
 // JSON backups/journals belong outside Xray's config directory.
 func atomicWrite(path string, b []byte, mode os.FileMode) error {
+	return writeAtomic(path, b, mode, true)
+}
+
+// Live progress and lock metadata are expendable after a power loss. Avoid
+// forcing flash synchronization for every monitoring request; transactions,
+// configuration and user settings still use durable atomicWrite.
+func writeAtomic(path string, b []byte, mode os.FileMode, durable bool) error {
 	if s, e := os.Lstat(path); e == nil && !s.Mode().IsRegular() {
 		return errors.New("refusing to replace non-regular file")
 	} else if e != nil && !os.IsNotExist(e) {
@@ -109,7 +116,7 @@ func atomicWrite(path string, b []byte, mode os.FileMode) error {
 	if e = f.Chmod(mode); e == nil {
 		_, e = f.Write(b)
 	}
-	if e == nil {
+	if e == nil && durable {
 		e = f.Sync()
 	}
 	ce := f.Close()
@@ -121,6 +128,9 @@ func atomicWrite(path string, b []byte, mode os.FileMode) error {
 	}
 	if e = os.Rename(tmp, path); e != nil {
 		return e
+	}
+	if !durable {
+		return nil
 	}
 	d, e := os.Open(filepath.Dir(path))
 	if e != nil {
@@ -175,9 +185,6 @@ func lockNamed(dir, operation string) (func(), error) {
 	if e == nil {
 		e = json.NewEncoder(f).Encode(info)
 	}
-	if e == nil {
-		e = f.Sync()
-	}
 	if e != nil {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
@@ -186,7 +193,6 @@ func lockNamed(dir, operation string) (func(), error) {
 	return func() {
 		_ = f.Truncate(0)
 		_, _ = f.Seek(0, io.SeekStart)
-		_ = f.Sync()
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
 	}, nil

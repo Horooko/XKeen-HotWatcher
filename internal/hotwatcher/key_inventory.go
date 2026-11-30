@@ -19,9 +19,10 @@ type FetchedKey struct {
 }
 
 type fetchedKeys struct {
-	Schema int          `json:"schema"`
-	Time   time.Time    `json:"time"`
-	Keys   []FetchedKey `json:"keys"`
+	Schema     int          `json:"schema"`
+	Time       time.Time    `json:"time"`
+	Keys       []FetchedKey `json:"keys"`
+	SkippedTLS int          `json:"skipped_tls,omitempty"`
 }
 
 type KeyInventoryEntry struct {
@@ -35,6 +36,7 @@ type KeyInventoryEntry struct {
 type KeyInventory struct {
 	Selected         string
 	FetchedAt        *time.Time
+	SkippedTLS       int
 	Keys             []KeyInventoryEntry
 	Note             string
 	LastCheckAgo     *time.Duration
@@ -56,7 +58,7 @@ func (e *Engine) SaveFetched(parsed Parsed, verified map[string]time.Duration, c
 		}
 		keys = append(keys, entry)
 	}
-	return atomicWrite(e.fetchedPath(), encode(fetchedKeys{Schema: 1, Time: e.Now(), Keys: keys}), 0600)
+	return atomicWrite(e.fetchedPath(), encode(fetchedKeys{Schema: 1, Time: e.Now(), Keys: keys, SkippedTLS: parsed.SkippedTLS}), 0600)
 }
 
 // KeysSnapshot is immediate and independent of the Xray API. It shows the
@@ -106,6 +108,7 @@ func (e *Engine) KeysSnapshot() (KeyInventory, error) {
 			}
 			if valid {
 				report.FetchedAt = &fetched.Time
+				report.SkippedTLS = fetched.SkippedTLS
 				for _, key := range fetched.Keys {
 					node, applied := active[key.Tag]
 					report.Keys = append(report.Keys, KeyInventoryEntry{FetchedKey: key, Selected: key.Tag == s.Selected, Applied: applied, Latest: true, Emergency: applied && node.Emergency})

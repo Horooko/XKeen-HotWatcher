@@ -7,12 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -36,7 +34,7 @@ type Runtime interface {
 type Xray struct{ C Config }
 
 // No shell execution. All API commands are fixed here; user data travels in stdin.
-// Clear inherited config-directory variables for isolated validation/probe processes.
+// Clear inherited configuration variables for API client commands.
 func isolatedEnv() []string {
 	env := []string{}
 	for _, e := range os.Environ() {
@@ -60,22 +58,14 @@ func (x Xray) run(input []byte, args ...string) ([]byte, error) {
 	var out cappedBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard
-	var commandErr error
-	if len(args) > 0 && args[0] == "run" {
-		probe, startErr := startAuxiliaryXray(cmd)
-		if startErr != nil {
-			return nil, startErr
-		}
-		commandErr = probe.result("Xray command failed; raw output suppressed to protect credentials")
-	} else {
-		commandErr = cmd.Run()
+	// Never start another core, including run -test (it loads routing assets).
+	if len(args) == 0 || args[0] != "api" {
+		return nil, errors.New("дополнительный Xray запрещён; доступны только команды API")
 	}
+	commandErr := cmd.Run()
 	if commandErr != nil {
 		if ctx.Err() != nil {
 			return nil, errors.New("Xray command timeout")
-		}
-		if errors.Is(commandErr, errAuxiliaryMemory) {
-			return nil, commandErr
 		}
 		return nil, errors.New("Xray command failed; raw output suppressed to protect credentials")
 	}
@@ -207,59 +197,34 @@ func (x Xray) Override(tag string) error {
 	_, e := x.api("bo", "-b", x.C.BalancerTag, tag)
 	return e
 }
+
+// Validate checks generated data without loading a second Xray core. The
+// running Xray validates each outbound again when it is added through its API.
 func (x Xray) Validate(nodes []Node, selected string) error {
-	dir, e := os.MkdirTemp(x.C.StateDir, "validate-")
-	if e != nil {
-		return e
+	if len(nodes) == 0 {
+		return errors.New("empty outbound pool")
 	}
-	defer os.RemoveAll(dir)
-	entries, e := os.ReadDir(x.C.ConfigDir)
-	if e != nil {
-		return errors.New("cannot read Xray configuration directory")
-	}
-	count := 0
-	for _, f := range entries {
-		if f.Name() == x.C.GeneratedFile || !strings.HasSuffix(strings.ToLower(f.Name()), ".json") {
-			continue
+	seen := map[string]bool{}
+	for _, node := range nodes {
+		if node.Tag == "" || seen[node.Tag] || node.Outbound["tag"] != node.Tag || node.Outbound["protocol"] == nil {
+			return errors.New("invalid or duplicate outbound")
 		}
-		b, e := readLimited(filepath.Join(x.C.ConfigDir, f.Name()), 8*1024*1024)
-		if e != nil {
-			return errors.New("cannot copy local Xray JSON for validation")
-		}
-		if e = os.WriteFile(filepath.Join(dir, f.Name()), b, 0600); e != nil {
-			return e
-		}
-		count++
+		seen[node.Tag] = true
 	}
-	if count == 0 {
-		return errors.New("no existing Xray config fragments: refusing to validate against an empty installation")
+	if !seen[selected] {
+		return errors.New("selected outbound is absent")
 	}
-	if e = os.WriteFile(filepath.Join(dir, x.C.GeneratedFile), configBytes(nodes, selected), 0600); e != nil {
-		return e
-	}
-	_, e = x.run(nil, "run", "-test", "-confdir", dir)
-	if e != nil {
-		return fmt.Errorf("staged full Xray configuration failed validation: %w", e)
-	}
-	return nil
+	return validateConfigFragments(x.C.ConfigDir, x.C.GeneratedFile, configBytes(nodes, selected))
 }
 
-// Probe a candidate using a short-lived, isolated Xray process. It has no API,
-// TProxy, production inbounds or netfilter integration. Only this child is killed.
+// Probe uses the running Xray through temporary loopback-only API handlers.
 func (x Xray) Probe(n Node) error {
 	_, err := x.ProbeLatency(n)
 	return err
 }
 
 func (x Xray) ProbeLatency(n Node) (time.Duration, error) {
-	economy, err := x.C.EconomyChecks()
-	if err != nil {
-		return 0, err
-	}
-	if economy {
-		return x.probeLatencyLive(n)
-	}
-	return x.probeLatencyIsolated(n)
+	return x.probeLatencyLive(n)
 }
 
 func (x Xray) probeLatencyLive(n Node) (time.Duration, error) {
@@ -300,103 +265,4 @@ func (x Xray) probeLatencyLive(n Node) (time.Duration, error) {
 		return errors.New("ключ не открыл HTTPS-адрес проверки со статусом 204")
 	})
 	return latency, err
-}
-
-func (x Xray) probeLatencyIsolated(n Node) (time.Duration, error) {
-	return x.probeLatencyIsolatedContext(context.Background(), n)
-}
-
-func (x Xray) probeLatencyIsolatedContext(parent context.Context, n Node) (time.Duration, error) {
-	if err := parent.Err(); err != nil {
-		return 0, err
-	}
-	ln, e := net.Listen("tcp", "127.0.0.1:0")
-	if e != nil {
-		return 0, errors.New("cannot reserve loopback probe port")
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
-	dir, e := os.MkdirTemp(x.C.StateDir, "probe-")
-	if e != nil {
-		return 0, e
-	}
-	defer os.RemoveAll(dir)
-	cfg := map[string]any{"log": map[string]any{"loglevel": "none"}, "inbounds": []any{map[string]any{"tag": "hw-probe", "listen": "127.0.0.1", "port": port, "protocol": "http", "settings": map[string]any{}}}, "outbounds": []any{n.Outbound}}
-	file := filepath.Join(dir, "probe.json")
-	if e = os.WriteFile(file, encode(cfg), 0600); e != nil {
-		return 0, e
-	}
-	duration := time.Duration(x.C.ProbeTimeoutSeconds*len(x.C.ProbeURLs)+5) * time.Second
-	ctx, cancel := context.WithTimeout(parent, duration)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, x.C.XrayBinary, "run", "-config", file)
-	cmd.Env = append(isolatedEnv(), "XRAY_LOCATION_ASSET="+x.C.AssetDir)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	probe, e := startAuxiliaryXray(cmd)
-	if e != nil {
-		return 0, fmt.Errorf("cannot start isolated candidate probe: %w", e)
-	}
-	defer probe.stop()
-	address := fmt.Sprintf("127.0.0.1:%d", port)
-	ready := false
-	for i := 0; i < 50; i++ {
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-probe.done:
-			return 0, probe.unexpectedExit("isolated candidate probe exited at startup")
-		default:
-		}
-		conn, err := net.DialTimeout("tcp", address, 100*time.Millisecond)
-		if err == nil {
-			conn.Close()
-			ready = true
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	if !ready {
-		return 0, errors.New("isolated probe port did not become ready")
-	}
-	proxy, _ := url.Parse("http://" + address)
-	tc, e := tlsConfig(x.C)
-	if e != nil {
-		return 0, e
-	}
-	tr := &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: tc, DisableKeepAlives: true}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: time.Duration(x.C.ProbeTimeoutSeconds) * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("probe redirect refused") }}
-	for _, target := range x.C.ProbeURLs {
-		req, e := http.NewRequestWithContext(ctx, "GET", target, nil)
-		if e != nil {
-			continue
-		}
-		req.Header.Set("User-Agent", "HotWatcher-Probe/"+Version)
-		started := time.Now()
-		res, e := client.Do(req)
-		if e != nil {
-			continue
-		}
-		io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
-		res.Body.Close()
-		if res.StatusCode == 204 {
-			select {
-			case <-probe.done:
-				return 0, probe.unexpectedExit("candidate probe exited unexpectedly")
-			default:
-				return time.Since(started), nil
-			}
-		}
-	}
-	select {
-	case <-probe.done:
-		return 0, probe.unexpectedExit("isolated candidate probe exited during network checks")
-	default:
-	}
-	return 0, errors.New("candidate could not reach any HTTPS probe endpoint with status 204")
 }

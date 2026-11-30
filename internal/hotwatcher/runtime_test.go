@@ -145,7 +145,7 @@ func fakeProcessRuntime(t *testing.T) Xray {
 	os.Mkdir(c.StateDir, 0700)
 	os.Mkdir(c.ConfigDir, 0700)
 	os.WriteFile(filepath.Join(c.ConfigDir, "01_log.json"), []byte(`{"log":{"loglevel":"none"}}`), 0600)
-	if err := New(c).SetEconomyChecks(false); err != nil {
+	if err := New(c).SetEconomyChecks(true); err != nil {
 		t.Fatal(err)
 	}
 	return Xray{c}
@@ -196,19 +196,12 @@ func TestRuntimeErrorsDoNotExposeRawStderr(t *testing.T) {
 		t.Fatal(e)
 	}
 }
-func TestIsolatedProbeProcessSuccessAndFailure(t *testing.T) {
+func TestRuntimeRefusesEveryCoreCommand(t *testing.T) {
 	x := fakeProcessRuntime(t)
-	p, e := Parse([]byte(uri(testUUID, "FI")), x.C)
-	if e != nil {
-		t.Fatal(e)
-	}
-	latency, e := x.ProbeLatency(p.Nodes[0])
-	if e != nil || latency <= 0 {
-		t.Fatal(e)
-	}
-	t.Setenv("HW_PROBE_CODE", "403")
-	if _, e = x.ProbeLatency(p.Nodes[0]); e == nil {
-		t.Fatal("403 accepted as healthy")
+	for _, args := range [][]string{{"run", "-config", "ignored"}, {"run", "-test", "-confdir", "ignored"}, {"version"}} {
+		if _, err := x.run(nil, args...); err == nil {
+			t.Fatalf("core command accepted: %v", args)
+		}
 	}
 }
 

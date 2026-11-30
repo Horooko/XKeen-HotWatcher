@@ -39,13 +39,13 @@ async function app() {
   const elements = new Map();
   const html = fs.readFileSync(path.join(__dirname, '../cmd/hotwatcher/ui/index.html'), 'utf8');
   for (const match of html.matchAll(/<([a-z][a-z0-9-]*)\b[^>]*\bid="([^"]+)"[^>]*>/g)) elements.set(match[2], new Element(match[1]));
-  const calls = [], intervals = [], downloads = [];
+  const calls = [], intervals = [], timers = [], downloads = [];
   const context = {
     document: { hidden: false, getElementById: id => { assert(elements.has(id), `unknown ID ${id}`); return elements.get(id); }, querySelectorAll: () => [],
       createElement: tag => { if (!/^[a-z][a-z0-9-]*$/i.test(tag)) throw new Error('Document.createElement: Invalid element name'); return new Element(tag); },
       createDocumentFragment: () => new Element('#fragment') },
     location: { hash: '#keys' }, window: { scrollTo() {}, addEventListener() {} },
-    setInterval: (fn, delay) => { intervals.push({ fn, delay }); }, setTimeout() {}, console,
+    setInterval: (fn, delay) => { intervals.push({ fn, delay }); }, setTimeout: (fn, delay) => { timers.push({ fn, delay }); }, console,
     Blob, URL: { createObjectURL: blob => { downloads.push(blob); return 'blob:test'; }, revokeObjectURL() {} },
     fetch: async (url, options) => {
       calls.push({ url, options });
@@ -58,7 +58,7 @@ async function app() {
   assert.notEqual(source, instrumented, 'test hook could not be installed');
   vm.runInNewContext(instrumented, context, { filename: 'app.js' });
   await new Promise(resolve => setImmediate(resolve));
-  return { ...context.testing, elements, calls, intervals, downloads, context };
+  return { ...context.testing, elements, calls, intervals, timers, downloads, context };
 }
 
 test('real Go JSON casing renders names, opaque tags, verification and actions', async () => {
@@ -114,6 +114,24 @@ test('auto mode preserves an emergency tagged selection and shows why key choice
   const action = a.calls.find(c => c.url === '/api/action');
   assert.deepEqual(JSON.parse(action.options.body), { action: 'auto', tag: '' });
 });
+test('emergency removal addresses the displayed key and shows TLS filtering', async () => {
+  const a = await app();
+  const emergency = { tag: 'main--VL-rescue', name: 'Резерв', Emergency: true, Applied: true };
+  a.renderOverview(fixture({ keys: { Keys: [{ ...emergency, Selected: true }], SkippedTLS: 2 } }));
+  const remove = a.elements.get('forgetEmergencyButton');
+  assert.equal(remove.disabled, true);
+  assert.match(a.elements.get('emergencyHint').textContent, /выберите другой/);
+  assert.match(a.elements.get('keysWarning').textContent, /VLESS\+TLS: 2/);
+  a.renderOverview(fixture({ keys: { Keys: [emergency] } }));
+  assert.equal(remove.disabled, false);
+  assert.equal(remove.textContent, 'Удалить аварийный ключ');
+  a.setSession();
+  a.context.window.confirm = () => true;
+  await remove.listeners.click();
+  const action = a.calls.find(c => c.url === '/api/action');
+  assert.deepEqual(JSON.parse(action.options.body), { action: 'delete-emergency', tag: emergency.tag });
+});
+
 test('manual pin is shown separately from emergency provenance', async () => {
   const a = await app();
   a.renderOverview(fixture({ status: { adopted: true, selection_mode: 'manual' }, keys: { Keys: [{ tag: 'main--VL-fi', name: '-WestKost', Selected: true, Applied: true, Emergency: true }] } }));
@@ -185,6 +203,21 @@ test('global health refresh continues on the keys tab during jobs and site editi
   assert(a.calls.some(c => c.url === '/api/overview'));
   assert(a.calls.some(c => c.url === '/api/activity'));
   assert.equal(a.elements.get('siteRows').children.length, 0, 'dirty site input was overwritten');
+});
+test('idle tabs poll activity only while System is visible', async () => {
+  const a = await app();
+  a.setSession();
+  const poll = () => a.intervals.find(timer => timer.delay === 5000).fn();
+  a.calls.length = 0;
+  poll();
+  await new Promise(resolve => setImmediate(resolve));
+  assert(a.calls.some(c => c.url === '/api/overview'));
+  assert(!a.calls.some(c => c.url === '/api/activity'));
+  a.context.location.hash = '#system';
+  a.calls.length = 0;
+  poll();
+  await new Promise(resolve => setImmediate(resolve));
+  assert(a.calls.some(c => c.url === '/api/activity'));
 });
 test('activity panel distinguishes the lock from a web job and labels deferred pause', async () => {
   const a = await app();
@@ -277,20 +310,74 @@ test('empty key inventories are rendered without throwing', async () => {
   assert.equal(a.elements.get('keysBody').children.length, 0);
   assert.equal(a.elements.get('keysEmpty').hidden, false);
 });
-test('isolated mode is selected by default and live checks require explicit opt-in', async () => {
+test('background URL Test shows sweep progress and persists its switch', async () => {
   const a = await app();
-  a.renderOverview(fixture());
-  assert.equal(a.elements.get('economyChecks').checked, false);
-  assert.equal(a.elements.get('economyChecks').disabled, true);
-  a.renderOverview(fixture({ live_probes_allowed: true }));
-  assert.equal(a.elements.get('economyChecks').disabled, false);
+  a.renderOverview(fixture({ url_monitor: { enabled: true, state: 'scanning', site: 'https://github.com/', message: 'Ошибка повторилась', checked_keys: 2, total_keys: 25, results: [{name:'DEU_4',ok:false},{name:'FI',ok:true}] } }));
+  assert.equal(a.elements.get('urlMonitorEnabled').checked, true);
+  assert.match(a.elements.get('urlMonitorState').textContent, /github.com.*2\/25/);
+  assert.match(a.elements.get('urlMonitorResults').textContent, /× DEU_4.*✓ FI/);
+  assert.equal(a.elements.has('economyChecks'), false);
   a.setSession();
-  a.elements.get('economyChecks').checked = true;
-  await a.elements.get('economyChecks').listeners.change();
-  const save = a.calls.find(c => c.url === '/api/probe-mode');
+  a.elements.get('urlMonitorEnabled').checked = false;
+  await a.elements.get('urlMonitorEnabled').listeners.change();
+  const save = a.calls.find(c => c.url === '/api/url-monitor');
   assert.equal(save.options.method, 'PUT');
-  assert.deepEqual(JSON.parse(save.options.body), { economy_checks: true });
+  assert.deepEqual(JSON.parse(save.options.body), { enabled: false });
 });
+test('job polling follows a newer job created in another tab', async () => {
+  const a = await app();
+  const originalFetch = a.context.fetch;
+  const jobs = [
+    { id: 1, action: 'sync', state: 'running', message: 'Синхронизация' },
+    { id: 2, action: 'check-key', state: 'running', message: 'Проверка из второй вкладки' },
+    { id: 2, action: 'check-key', state: 'succeeded', message: 'Проверка завершена' }
+  ];
+  a.context.fetch = async (url, options) => {
+    if (url !== '/api/job' && url !== '/api/activity') return originalFetch(url, options);
+    const reply = url === '/api/job' ? jobs.shift() : { lock: { busy: false } };
+    assert(reply, 'unexpected job poll');
+    return { ok: true, json: async () => reply };
+  };
+  a.setSession();
+  await a.elements.get('syncButton').listeners.click();
+  assert.match(a.elements.get('activityWebJob').textContent, /sync/);
+  await a.timers.shift().fn();
+  assert.match(a.elements.get('activityWebJob').textContent, /check-key/);
+  await a.timers.shift().fn();
+  assert.equal(a.elements.get('activityWebJob').hidden, true);
+  assert.equal(a.elements.get('operationMessage').textContent, 'Проверка завершена');
+  assert.equal(a.timers.length, 0);
+});
+
+test('a pending poll response cannot overwrite a newer local job', async () => {
+  const a = await app();
+  const originalFetch = a.context.fetch;
+  let actionID = 0;
+  let polls = 0;
+  let finishOldPoll;
+  a.context.fetch = async (url, options) => {
+    let reply;
+    if (url === '/api/action') reply = { id: ++actionID };
+    else if (url === '/api/activity') reply = { lock: { busy: false } };
+    else if (url === '/api/job') {
+      if (++polls === 1) {
+        reply = await new Promise(resolve => { finishOldPoll = resolve; });
+      } else {
+        reply = { id: 2, action: 'check-key', state: 'running', message: 'Новая операция' };
+      }
+    } else return originalFetch(url, options);
+    return { ok: true, json: async () => reply };
+  };
+  a.setSession();
+  const first = a.elements.get('syncButton').listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  await a.elements.get('checkButton').listeners.click();
+  finishOldPoll({ id: 1, action: 'sync', state: 'succeeded', message: 'Старый ответ' });
+  await first;
+  assert.equal(a.elements.get('operationMessage').textContent, 'Новая операция');
+  assert.equal(a.timers.length, 1);
+});
+
 test('URL Test shows live site progress and a completed report', async () => {
   const a = await app();
   const report = { tag: 'main--VL-fi', time: '2026-09-26T00:00:00Z', passed: false, progress_known: true, results: [
@@ -425,4 +512,70 @@ test('advanced update controls send distinct disable, pause and pin requests', a
   await a.elements.get('pauseUpdateButton').listeners.click();
   const disable = a.calls.find(c => c.url === '/api/action');
   assert.equal(JSON.parse(disable.options.body).action, 'update-disable');
+});
+
+test('health-only refresh preserves key and URL Test control nodes', async () => {
+  const a = await app();
+  const key = fixture().keys.Keys[0];
+  a.renderOverview(fixture());
+  const keys = a.elements.get('keysBody');
+  const sites = a.elements.get('siteRows');
+  const keyButton = keys.querySelector('button');
+  const siteInput = sites.querySelector('.site-input');
+  assert.ok(keyButton);
+  assert.ok(siteInput);
+  a.renderOverview(fixture({ keys: { Keys: [key], LastCheckAgo: 5e9 } }));
+  assert.equal(keys.querySelector('button'), keyButton);
+  assert.equal(sites.querySelector('.site-input'), siteInput);
+  a.renderOverview(fixture({ keys: { Keys: [{ ...key, name: 'New name' }] }, sites: ['https://example.org/'] }));
+  assert.match(keys.textContent, /New name/);
+  assert.equal(sites.querySelector('.site-input').value, 'example.org');
+});
+
+test('update policy draft survives polling and drops pre-save responses', async () => {
+  const a = await app();
+  a.setSession();
+  a.context.location.hash = '#updates';
+  const select = a.elements.get('updatePolicy');
+  const poll = () => a.intervals.find(timer => timer.delay === 5000).fn();
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const ok = data => ({ ok: true, json: async () => data });
+  let stored = 'patch';
+  let delayUpdate = false;
+  let releaseOldUpdate;
+  a.context.fetch = async (url, options) => {
+    if (url === '/api/update/policy') {
+      stored = JSON.parse(options.body).policy;
+      return ok({});
+    }
+    if (url === '/api/update') {
+      const response = ok({ policy: stored });
+      if (delayUpdate) {
+        delayUpdate = false;
+        return new Promise(resolve => { releaseOldUpdate = () => resolve(response); });
+      }
+      return response;
+    }
+    return ok(fixture());
+  };
+  poll();
+  await tick();
+  assert.equal(select.value, 'patch');
+  select.value = 'minor';
+  select.listeners.change();
+  poll();
+  await tick();
+  assert.equal(select.value, 'minor');
+  delayUpdate = true;
+  poll();
+  await tick();
+  await a.elements.get('savePolicyButton').listeners.click();
+  releaseOldUpdate();
+  await tick();
+  assert.equal(stored, 'minor');
+  assert.equal(select.value, 'minor');
+  stored = 'patch';
+  poll();
+  await tick();
+  assert.equal(select.value, 'patch');
 });

@@ -179,3 +179,94 @@ func TestAutomaticPrefersSubscriptionOverEmergencyAndKeepsFallbackOnFailure(t *t
 		t.Fatal("emergency key was not kept as an explicit fallback")
 	}
 }
+
+func TestDeleteEmergencyKeepsCurrentRouteAndRetiresUnavailableKey(t *testing.T) {
+	e, runtime, _ := setupEngine(t)
+	if err := e.Sync(true); err != nil {
+		t.Fatal(err)
+	}
+	regular := runtime.override
+	raw := uri("00000000-0000-4000-8000-000000000003", "RESCUE")
+	emergency, err := e.ImportEmergency(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.DeleteEmergency(emergency.Tag); err == nil {
+		t.Fatal("deleted the selected emergency key")
+	}
+	if err := e.Select(regular); err != nil {
+		t.Fatal(err)
+	}
+	runtime.urlFailures = map[string]bool{emergency.Tag: true}
+	if err := e.DeleteEmergency(regular); err == nil {
+		t.Fatal("accepted a different tag")
+	}
+	before, err := e.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.DeleteEmergency(emergency.Tag); err != nil {
+		t.Fatal(err)
+	}
+	state, err := e.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Selected != regular || runtime.override != regular || state.SelectionMode != before.SelectionMode || !state.SelectedAt.Equal(before.SelectedAt) {
+		t.Fatal("deletion changed the selected route or mode")
+	}
+	inventory, err := e.KeysSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range inventory.Keys {
+		if key.Tag == emergency.Tag {
+			t.Fatal("deleted emergency key still appears in inventory")
+		}
+	}
+	file, err := e.checkDisk(state)
+	if err != nil || strings.Contains(string(file), emergency.Tag) {
+		t.Fatalf("generated file is invalid or still contains the deleted key: %v", err)
+	}
+	if len(state.Retired) != 1 || state.Retired[0].Node.Tag != emergency.Tag ||
+		!state.Retired[0].After.Equal(e.Now().Add(time.Duration(e.C.GraceSeconds)*time.Second)) || !runtime.tags[emergency.Tag] {
+		t.Fatal("runtime key did not enter its normal grace period")
+	}
+	if len(runtime.removes) != 0 || e.pending() {
+		t.Fatal("deletion removed a runtime handler immediately or left a journal")
+	}
+	if _, err := e.ImportEmergency(raw); err != nil {
+		t.Fatal(err)
+	}
+	state, err = e.state()
+	if err != nil || len(state.Retired) != 0 {
+		t.Fatalf("reimport left the active key scheduled for removal: %v", err)
+	}
+}
+
+func TestDeleteEmergencyPreservesKeyFromSubscription(t *testing.T) {
+	e, runtime, raw := setupEngine(t)
+	if err := e.Sync(true); err != nil {
+		t.Fatal(err)
+	}
+	emergency, err := e.ImportEmergency(*raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := e.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := state.DiskHash
+	if err := e.DeleteEmergency(emergency.Tag); err != nil {
+		t.Fatal(err)
+	}
+	state, err = e.state()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, ok := findNode(state.Active, emergency.Tag)
+	if !ok || node.Emergency || len(state.Retired) != 0 || state.Selected != emergency.Tag || runtime.override != emergency.Tag || state.DiskHash != before {
+		t.Fatal("clearing the emergency designation changed a key from the subscription")
+	}
+}

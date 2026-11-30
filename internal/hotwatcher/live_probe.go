@@ -10,14 +10,19 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
+
+var liveProbeMu sync.Mutex
 
 // withLiveProbe creates a loopback-only, authenticated HTTP inbound in the
 // running Xray. Its appended routing rule targets this key, never the balancer.
 // A candidate not yet installed gets a temporary outbound whose tag cannot
 // match Hot Watcher's production balancer selector.
 func (x Xray) withLiveProbe(n Node, use func(*url.URL, *url.URL) error) (resultErr error) {
+	liveProbeMu.Lock()
+	defer liveProbeMu.Unlock()
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err

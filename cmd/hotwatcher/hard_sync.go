@@ -12,18 +12,34 @@ import (
 	"time"
 )
 
-const xkeenCommand = "/opt/sbin/xkeen"
+const (
+	xkeenCommand        = "/opt/sbin/xkeen"
+	xkeenCommandTimeout = 60 * time.Second
+)
 
 func xkeen(action string) error {
 	info, err := os.Lstat(xkeenCommand)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return errors.New("не найден исполняемый /opt/sbin/xkeen")
 	}
-	cmd := exec.Command(xkeenCommand, action)
-	// XKeen detaches start/stop when it has no terminal. Keep the operator's
-	// terminal so its real completion and diagnostics remain visible.
+	ctx, cancel := context.WithTimeout(context.Background(), xkeenCommandTimeout)
+	defer cancel()
+	return runXKeenCommand(ctx, xkeenCommand, action)
+}
+
+func runXKeenCommand(ctx context.Context, binary, action string) error {
+	cmd := exec.CommandContext(ctx, binary, action)
+	// Keep diagnostics on the operator's terminal. Prevent XKeen from
+	// detaching on non-interactive calls, so the timeout covers its hooks.
+	cmd.Env = append(os.Environ(), "XKEEN_FOREGROUND=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err = cmd.Run(); err != nil {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 500 * time.Millisecond
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("xkeen %s: %w", action, ctx.Err())
+		}
 		return fmt.Errorf("xkeen %s завершился с ошибкой: %w", action, err)
 	}
 	return nil
@@ -104,8 +120,17 @@ func waitXrayStopped(timeout time.Duration, serverRunning func() (bool, error)) 
 	}
 }
 
-// Download and probes run while XKeen is off. Parsed nodes stay in memory and
-// are handed to the ordinary transaction after XKeen returns.
+func finishHardSyncProgress(engine *hw.Engine, syncErr error, stage string, mayBeStopped, applyStarted bool) error {
+	if syncErr == nil || (stage == "applying" && !applyStarted) {
+		// XKeen and LAN were verified and no key application was attempted.
+		// Preserve the original error without leaving a recovery requirement.
+		return errors.Join(syncErr, engine.ClearHardSyncProgress())
+	}
+	return errors.Join(syncErr, engine.RecordHardSync("failed", mayBeStopped, "сбой на этапе "+stage))
+}
+
+// Download and parse while XKeen is off. Probe and apply through the ordinary
+// transaction after XKeen and LAN interception are available again.
 func hardSync(c hw.Config, engine *hw.Engine) (err error) {
 	if progress, progressErr := engine.HardSyncProgress(); progressErr != nil {
 		return progressErr
@@ -174,14 +199,10 @@ func hardSync(c hw.Config, engine *hw.Engine) (err error) {
 			stage, mayBeStopped = next, stopped
 			return nil
 		}
+		applyStarted := false
 		defer func() {
-			if syncErr == nil {
-				syncErr = engine.ClearHardSyncProgress()
-			} else if recordErr := engine.RecordHardSync("failed", mayBeStopped, "сбой на этапе "+stage); recordErr != nil {
-				syncErr = errors.Join(syncErr, recordErr)
-			}
+			syncErr = finishHardSyncProgress(engine, syncErr, stage, mayBeStopped, applyStarted)
 		}()
-		verified := map[string]time.Duration{}
 		var prepared hw.Parsed
 		serverRunning := func() (bool, error) {
 			return hw.XrayServerRunning("/proc", c.XrayBinary, c.ConfigDir, c.StateDir)
@@ -198,9 +219,8 @@ func hardSync(c hw.Config, engine *hw.Engine) (err error) {
 			}
 			return setStage("downloading", true)
 		}, func() error {
-			if err := setStage("starting_xkeen", true); err != nil {
-				return err
-			}
+			// Restoring the route takes precedence even if the marker write fails.
+			journalErr := setStage("starting_xkeen", true)
 			startErr := xkeen("-start")
 			fmt.Println("Ожидаю API списка узлов и балансировщика после запуска XKeen…")
 			readyErr := waitXrayReady(engine, 60*time.Second, serverRunning)
@@ -211,9 +231,9 @@ func hardSync(c hw.Config, engine *hw.Engine) (err error) {
 				if startErr != nil {
 					fmt.Println("XKeen сообщил об ошибке запуска, но оба API Xray доступны.")
 				}
-				return setStage("applying", false)
+				return errors.Join(journalErr, setStage("applying", false))
 			}
-			return errors.Join(startErr, readyErr)
+			return errors.Join(journalErr, startErr, readyErr)
 		}, func() ([]byte, error) {
 			fmt.Println("XKeen остановлен. Загружаю подписку напрямую…")
 			b, fetchErr := engine.Fetcher(c)
@@ -224,29 +244,11 @@ func hardSync(c hw.Config, engine *hw.Engine) (err error) {
 			if parseErr != nil {
 				return nil, parseErr
 			}
-			if err := setStage("checking_keys", true); err != nil {
-				return nil, err
-			}
-			fmt.Println("Проверяю ключи без VPN…")
-			for i, node := range parsed.Nodes {
-				fmt.Printf("Ключ %d/%d: ", i+1, len(parsed.Nodes))
-				if latency, probeErr := engine.R.ProbeLatency(node); probeErr == nil {
-					verified[node.Tag] = latency
-					fmt.Printf("работает (%.0f мс)\n", float64(latency.Microseconds())/1000)
-				} else {
-					fmt.Println("недоступен")
-				}
-			}
 			prepared = parsed
-			if cacheErr := engine.SaveFetched(parsed, verified, true); cacheErr != nil {
+			if cacheErr := engine.SaveFetched(parsed, nil, false); cacheErr != nil {
 				return nil, cacheErr
 			}
-			if len(verified) == 0 {
-				return nil, errors.New("ни один ключ не прошёл проверку без VPN; старые ключи сохранены")
-			}
-			if len(verified) < len(parsed.Nodes) {
-				fmt.Printf("Недоступных ключей: %d. Они останутся в списке, но не будут выбраны.\n", len(parsed.Nodes)-len(verified))
-			}
+			fmt.Println("Подписка загружена; проверка ключей будет выполнена основным Xray после запуска XKeen.")
 			return b, nil
 		})
 		if fetchErr != nil {
@@ -258,8 +260,7 @@ func hardSync(c hw.Config, engine *hw.Engine) (err error) {
 			return errors.New("hard-sync прерван; VPN уже запущен обратно")
 		default:
 		}
-		engine.VerifiedLatencies = verified
-		defer func() { engine.VerifiedLatencies = nil }()
+		applyStarted = true
 		syncErr = engine.SyncPrepared(prepared)
 		if syncErr == nil {
 			syncErr = waitHybridLANReady(c.ConfigDir, 12*time.Second)

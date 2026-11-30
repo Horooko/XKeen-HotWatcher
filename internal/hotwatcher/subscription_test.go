@@ -18,6 +18,36 @@ const testKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 func uri(id, name string) string {
 	return "vless://" + id + "@node.example.invalid:443?encryption=none&security=reality&type=tcp&sni=example.invalid&fp=firefox&pbk=" + testKey + "&sid=abcd&flow=xtls-rprx-vision#" + name
 }
+func TestSubscriptionSkipsOnlyValidDisabledTLS(t *testing.T) {
+	c := Defaults()
+	reality := uri(testUUID, "Reality")
+	tls := "vless://" + testUUID + "@example.invalid:443?security=tls&type=ws&path=%2Fws#TLS"
+	mixed := []byte(reality + "\n" + tls)
+	parsed, err := Parse(mixed, c)
+	if err != nil || len(parsed.Nodes) != 1 || parsed.SkippedTLS != 1 {
+		t.Fatalf("mixed subscription: %+v, %v", parsed, err)
+	}
+	if _, err := Parse([]byte(tls), c); err == nil || !strings.Contains(err.Error(), "allow_tls_nodes") {
+		t.Fatalf("expected settings guidance when no eligible nodes remain, got %v", err)
+	}
+	if _, err := Parse([]byte(reality+"\n"+strings.Replace(tls, "type=ws", "type=unknown", 1)), c); err == nil {
+		t.Fatal("malformed TLS line was silently skipped")
+	}
+	c.AllowTLS = true
+	parsed, err = Parse(mixed, c)
+	if err != nil || len(parsed.Nodes) != 2 || parsed.SkippedTLS != 0 {
+		t.Fatalf("TLS-enabled subscription: %+v, %v", parsed, err)
+	}
+}
+
+func TestSubscriptionKeyNameTruncatesAtRuneBoundary(t *testing.T) {
+	prefix := strings.Repeat("x", 159)
+	parsed, err := Parse([]byte(uri(testUUID, prefix+"🇫🇮")), Defaults())
+	if err != nil || len(parsed.Nodes) != 1 || parsed.Nodes[0].Name != prefix {
+		t.Fatalf("truncated name: %+v, %v", parsed, err)
+	}
+}
+
 func TestParseMixed(t *testing.T) {
 	c := Defaults()
 	raw := uri(testUUID, "FIN") + "\ntrojan://placeholder@host:443\nvmess://placeholder\n"

@@ -446,45 +446,7 @@ func specialDNSResolver(server string) bool {
 }
 
 func validateDNSStaged(c Config, target string, candidate []byte) error {
-	if err := privateDir(c.StateDir); err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp(c.StateDir, "dns-validate-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	entries, err := os.ReadDir(c.ConfigDir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if !strings.HasSuffix(strings.ToLower(entry.Name()), ".json") {
-			continue
-		}
-		path := filepath.Join(c.ConfigDir, entry.Name())
-		b, err := readLimited(path, 8*1024*1024)
-		if err != nil {
-			return err
-		}
-		if path == target {
-			b = candidate
-		}
-		if err := os.WriteFile(filepath.Join(dir, entry.Name()), b, 0600); err != nil {
-			return err
-		}
-	}
-	if _, err := os.Lstat(target); os.IsNotExist(err) {
-		if err := os.WriteFile(filepath.Join(dir, filepath.Base(target)), candidate, 0600); err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	}
-	if _, err := (Xray{C: c}).run(nil, "run", "-test", "-confdir", dir); err != nil {
-		return fmt.Errorf("Xray отклонил подготовленную DNS-конфигурацию: %w", err)
-	}
-	return nil
+	return validateConfigFragments(c.ConfigDir, filepath.Base(target), candidate)
 }
 
 func (e *Engine) DNSAutoOn() (DNSChange, error) {
@@ -551,18 +513,7 @@ func (e *Engine) DNSAutoOnWithSelection(ids []string, autoSelect bool) (DNSChang
 	if err := validateDNSStaged(e.C, src.path, prepared); err != nil {
 		return result, err
 	}
-	preparedRoot, err := parseDNSFragment(prepared)
-	if err != nil {
-		return result, err
-	}
-	var preparedDNS map[string]json.RawMessage
-	if err := json.Unmarshal(preparedRoot["dns"], &preparedDNS); err != nil {
-		return result, err
-	}
-	direct := map[string]any{"tag": "hw-dns-direct", "protocol": "freedom", "settings": map[string]any{}}
-	if _, err := e.probeDNSRoute(preparedDNS, direct); err != nil {
-		return result, fmt.Errorf("новый DNS не ответил в изолированном Xray; конфигурация не изменена: %w", err)
-	}
+
 	if err := dnsSourceUnchanged(src); err != nil {
 		return result, err
 	}
@@ -700,18 +651,7 @@ func (e *Engine) dnsAutoReconfigure(candidates []dnsCandidate, autoSelect bool) 
 	if err := validateDNSStaged(e.C, src.path, prepared); err != nil {
 		return result, err
 	}
-	preparedRoot, err := parseDNSFragment(prepared)
-	if err != nil {
-		return result, err
-	}
-	var preparedDNS map[string]json.RawMessage
-	if err := json.Unmarshal(preparedRoot["dns"], &preparedDNS); err != nil {
-		return result, err
-	}
-	direct := map[string]any{"tag": "hw-dns-direct", "protocol": "freedom", "settings": map[string]any{}}
-	if _, err := e.probeDNSRoute(preparedDNS, direct); err != nil {
-		return result, fmt.Errorf("новый DNS не ответил в изолированном Xray; прежняя конфигурация сохранена: %w", err)
-	}
+
 	if now, err := readLimited(journal.Path, 8*1024*1024); err != nil || digest(now) != journal.AppliedHash {
 		return result, errors.New("DNS-файл изменился во время проверки; переприменение остановлено")
 	}

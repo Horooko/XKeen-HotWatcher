@@ -139,7 +139,7 @@ func Command(args []string) error {
 		}
 		fmt.Println("Проверяю новую сборку, заменяю Hot Watcher и жду готовности службы…")
 		startedAt := time.Now()
-		if err := apply(ctx, c, m, a, p, &s); err != nil {
+		if err := apply(ctx, false, m, a, p, &s); err != nil {
 			if result := readResult(); result == nil || result.Time.Before(startedAt) {
 				recordDeferred(installedVersion(s), m.Version, err)
 			}
@@ -430,7 +430,7 @@ func Timer() error {
 				p, e = download(ctx, r, a, c)
 				if e == nil {
 					applyCtx, cancelApply := context.WithTimeout(context.Background(), 12*time.Minute)
-					e = apply(applyCtx, c, m, a, p, &s)
+					e = apply(applyCtx, true, m, a, p, &s)
 					cancelApply()
 				}
 				if e != nil {

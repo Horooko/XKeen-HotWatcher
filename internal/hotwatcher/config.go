@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-var Version = "0.3.9"
+var Version = "0.3.10"
 
 const TagPrefix = "main--VL--hw-"
 
@@ -50,14 +50,11 @@ type Config struct {
 	StaticFallbackTag              string   `json:"static_fallback_tag"`
 	CAFile                         string   `json:"ca_file"`
 	AllowTLS                       bool     `json:"allow_tls_nodes"`
-	// Live checks temporarily mutate production Xray routing. Require an
-	// explicit local configuration opt-in in addition to the UI setting.
-	AllowLiveProbes bool `json:"allow_live_probes"`
-	OutboundMark    int  `json:"outbound_mark"`
-	// Background daemon probes must not add temporary routing rules to the
-	// production Xray. This is an in-process setting, never read from JSON.
-	ForceIsolatedChecks bool `json:"-"`
-	AllowLoopbackHTTP   bool `json:"allow_loopback_http_for_tests"`
+	// Accepted for compatibility with old configuration files; checks always use
+	// the running core now.
+	AllowLiveProbes   bool `json:"allow_live_probes"`
+	OutboundMark      int  `json:"outbound_mark"`
+	AllowLoopbackHTTP bool `json:"allow_loopback_http_for_tests"`
 }
 
 func Defaults() Config {

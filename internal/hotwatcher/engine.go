@@ -146,16 +146,16 @@ func (e *Engine) Plan() (map[string]any, error) {
 			added++
 		}
 	}
-	return map[string]any{"supported_nodes": len(p.Nodes), "ignored_non_vless": p.Skipped, "new_or_changed": added, "configuration_changed": !sameNodes(current, p.Nodes), "runtime_modified": false}, nil
+	return map[string]any{"supported_nodes": len(p.Nodes), "ignored_non_vless": p.Skipped, "ignored_tls_disabled": p.SkippedTLS, "new_or_changed": added, "configuration_changed": !sameNodes(current, p.Nodes), "runtime_modified": false}, nil
 }
 
 // Sync must run under the filesystem lock. The selected node must pass an
-// isolated end-to-end HTTP probe; unreachable nodes remain available for
+// end-to-end HTTP probe through the running core; unreachable nodes remain available for
 // future checks but are not selected.
 func (e *Engine) Sync(adopt bool) error { return e.sync(adopt, nil) }
 
 // SyncPrepared applies an already downloaded and validated subscription. It is
-// used by hard-sync after the direct download and isolated probes finish.
+// used after a prepared subscription download.
 func (e *Engine) SyncPrepared(parsed Parsed) error { return e.sync(false, &parsed) }
 
 func (e *Engine) sync(adopt bool, prepared *Parsed) error {
@@ -272,7 +272,7 @@ func (e *Engine) sync(adopt bool, prepared *Parsed) error {
 				if er = e.stopIfRequested(); er != nil {
 					return er
 				}
-				return e.Select(selected)
+				return e.selectNode(selected, false, true)
 			}
 		} else if s.SelectionMode != "manual" {
 			node, ok := findNode(nodes, s.Selected)
@@ -394,7 +394,7 @@ func (e *Engine) sync(adopt bool, prepared *Parsed) error {
 	return e.commit(&t, false)
 }
 
-// fastest measures the complete HTTPS request through each isolated VLESS
+// fastest measures the complete HTTPS request through each VLESS
 // outbound. A manually imported emergency key is a fallback, not a normal
 // automatic candidate while subscription nodes exist. If the quickest node
 // fails the site check, try the next measured candidate before giving up.
@@ -984,13 +984,10 @@ type KeysReport struct {
 	APIWarning       string
 }
 
-// Keys measures each owned outbound through a separate loopback-only Xray
-// process. It reads the production pin but never changes it or the schedule.
-// The CLI/Web UI serialize this potentially heavy check with background sync
-// so a small router does not run multiple auxiliary Xray processes at once.
+// Keys measures owned outbounds through temporary handlers in the running
+// core. It does not switch the production balancer.
 func (e *Engine) Keys() (KeysReport, error) {
 	report := KeysReport{}
-	diagnostic := e.isolatedChecks()
 	if err := e.ensureSubscriptionMode(); err != nil {
 		return report, err
 	}
@@ -1026,7 +1023,7 @@ func (e *Engine) Keys() (KeysReport, error) {
 	})
 	for _, n := range ordered {
 		m := KeyMeasurement{Name: safeLabel(n.Name), Tag: n.Tag, Active: n.Tag == s.Selected}
-		if latency, probeErr := diagnostic.R.ProbeLatency(n); probeErr == nil {
+		if latency, probeErr := e.R.ProbeLatency(n); probeErr == nil {
 			ms := float64(latency.Microseconds()) / 1000
 			m.PingMS = &ms
 		}
@@ -1061,8 +1058,9 @@ func elapsed(now, then time.Time) (time.Duration, bool) {
 	return now.Sub(then), true
 }
 
-// Select accepts either an owned tag or a unique, exact subscription name.
-func (e *Engine) Select(identifier string) error { return e.selectNode(identifier, false, false) }
+// Select immediately pins an owned tag or unique exact name. Network tests
+// are explicit operations and cannot delay a manual choice.
+func (e *Engine) Select(identifier string) error { return e.selectNode(identifier, true, false) }
 func (e *Engine) Pin(identifier string) error    { return e.selectNode(identifier, true, false) }
 
 func (e *Engine) selectNode(identifier string, pin, automatic bool) error {
@@ -1238,7 +1236,7 @@ func (e *Engine) CheckKey() (string, error) {
 		if err := e.stopIfRequested(); err != nil {
 			return "", err
 		}
-		if lastErr = e.Select(peer.tag); lastErr == nil {
+		if lastErr = e.selectNode(peer.tag, false, false); lastErr == nil {
 			e.event("key_failover", map[string]any{"from": s.Selected, "to": peer.tag})
 			return peer.tag, nil
 		}

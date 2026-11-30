@@ -4,14 +4,10 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -51,14 +47,7 @@ func (x Xray) URLTest(n Node, sites []string) (URLTestReport, error) {
 }
 
 func (x Xray) URLTestWithProgress(n Node, sites []string, progress func(URLTestReport)) (URLTestReport, error) {
-	economy, err := x.C.EconomyChecks()
-	if err != nil {
-		return URLTestReport{}, err
-	}
-	if economy {
-		return x.urlTestLiveWithProgress(n, sites, progress)
-	}
-	return x.urlTestIsolatedWithProgress(n, sites, progress)
+	return x.urlTestLiveWithProgress(n, sites, progress)
 }
 
 func (x Xray) urlTestLiveWithProgress(n Node, sites []string, progress func(URLTestReport)) (URLTestReport, error) {
@@ -87,76 +76,6 @@ func startURLTestReport(n Node, sites []string, progress func(URLTestReport), mo
 	}
 	if progress != nil {
 		progress(cloneURLTestReport(report))
-	}
-	return report, nil
-}
-
-func (x Xray) urlTestIsolatedWithProgress(n Node, sites []string, progress func(URLTestReport)) (URLTestReport, error) {
-	report, err := startURLTestReport(n, sites, progress, "isolated")
-	if err != nil {
-		return report, err
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return report, errors.New("URL Test: нет свободного локального порта")
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	listener.Close()
-	dir, err := os.MkdirTemp(x.C.StateDir, "url-test-")
-	if err != nil {
-		return report, err
-	}
-	defer os.RemoveAll(dir)
-	config := map[string]any{
-		"log":       map[string]any{"loglevel": "none"},
-		"inbounds":  []any{map[string]any{"tag": "hw-url-test", "listen": "127.0.0.1", "port": port, "protocol": "http", "settings": map[string]any{}}},
-		"outbounds": []any{n.Outbound},
-	}
-	path := filepath.Join(dir, "probe.json")
-	if err := os.WriteFile(path, encode(config), 0600); err != nil {
-		return report, err
-	}
-	// Three requests run at once so a single slow site cannot make a routine
-	// key switch last six sequential timeouts.
-	deadline := time.Duration(x.C.ProbeTimeoutSeconds*((len(sites)+2)/3)+8) * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, x.C.XrayBinary, "run", "-config", path)
-	cmd.Env = append(isolatedEnv(), "XRAY_LOCATION_ASSET="+x.C.AssetDir)
-	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
-	probe, err := startAuxiliaryXray(cmd)
-	if err != nil {
-		return report, fmt.Errorf("URL Test: %w", err)
-	}
-	defer probe.stop()
-	address := fmt.Sprintf("127.0.0.1:%d", port)
-	ready := false
-	for i := 0; i < 50; i++ {
-		select {
-		case <-probe.done:
-			return report, probe.unexpectedExit("URL Test: временный Xray завершился при запуске")
-		default:
-		}
-		conn, dialErr := net.DialTimeout("tcp", address, 100*time.Millisecond)
-		if dialErr == nil {
-			conn.Close()
-			ready = true
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if !ready {
-		return report, errors.New("URL Test: временный Xray не открыл локальный порт")
-	}
-	proxy, _ := url.Parse("http://" + address)
-	report, err = x.runURLTestRequests(ctx, report, sites, progress, proxy, nil)
-	if err != nil {
-		return report, err
-	}
-	select {
-	case <-probe.done:
-		return report, probe.unexpectedExit("URL Test: временный Xray завершился до окончания проверки")
-	default:
 	}
 	return report, nil
 }

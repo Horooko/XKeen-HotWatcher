@@ -103,7 +103,12 @@ func (e *Engine) ImportEmergency(raw string) (EmergencyImportResult, error) {
 	}
 	next := *s
 	next.Active = make([]Node, 0, len(s.Active)+1)
-	next.Retired = append([]Retired(nil), s.Retired...)
+	next.Retired = make([]Retired, 0, len(s.Retired))
+	for _, retired := range s.Retired {
+		if retired.Node.Tag != node.Tag {
+			next.Retired = append(next.Retired, retired)
+		}
+	}
 	for _, old := range s.Active {
 		if old.Emergency && old.Tag != node.Tag {
 			next.Retired = append(next.Retired, Retired{Node: old, After: e.Now().Add(time.Duration(e.C.GraceSeconds) * time.Second)})
@@ -135,13 +140,7 @@ func (e *Engine) ImportEmergency(raw string) (EmergencyImportResult, error) {
 		result.Warning = "URL Test не прошёл; ключ применён по аварийному запросу"
 	}
 	t := Transaction{Schema: 1, Created: e.Now(), Previous: s, PreviousFile: oldFile, PreviousTarget: s.Selected, Next: next}
-	if len(encode(t)) > 16*1024*1024 {
-		return EmergencyImportResult{}, errors.New("аварийное применение превышает размер журнала")
-	}
-	if err = atomicWrite(e.journalPath(), encode(t), 0600); err != nil {
-		return EmergencyImportResult{}, err
-	}
-	if err = e.commit(&t, false); err != nil {
+	if err = e.commitEmergencyChange(&t); err != nil {
 		return EmergencyImportResult{}, err
 	}
 	e.event("emergency_key_applied", map[string]any{"tag": node.Tag, "url_test_passed": result.URLTestPassed})
@@ -196,4 +195,95 @@ func (e *Engine) RemoveEmergency() error {
 		e.event("emergency_key_forgotten", nil)
 	}
 	return err
+}
+
+// DeleteEmergency removes a manually added key from the managed set. If the
+// latest subscription includes the same node, only its emergency mark is cleared.
+func (e *Engine) DeleteEmergency(tag string) error {
+	if err := e.ensureSubscriptionMode(); err != nil {
+		return err
+	}
+	if e.pending() {
+		return errors.New("сначала завершите или отмените незавершённое применение")
+	}
+	s, err := e.state()
+	if err != nil {
+		return err
+	}
+	if s == nil {
+		return errors.New("ключи ещё не подключены")
+	}
+	index := nodeIndex(s.Active, tag)
+	if index < 0 || !s.Active[index].Emergency {
+		return errors.New("аварийный ключ уже удалён или заменён")
+	}
+	oldFile, err := e.checkDisk(s)
+	if err != nil {
+		return err
+	}
+	inventory, err := e.KeysSnapshot()
+	if err != nil {
+		return err
+	}
+	next := *s
+	next.Active = append([]Node(nil), s.Active...)
+	for _, key := range inventory.Keys {
+		if key.Tag == tag && key.Latest {
+			next.Active[index].Emergency = false
+			if err := atomicWrite(e.statePath(), encode(next), 0600); err != nil {
+				return err
+			}
+			e.event("emergency_key_forgotten", map[string]any{"tag": tag})
+			return nil
+		}
+	}
+	if tag == s.Selected {
+		return errors.New("сначала выберите другой ключ, затем удалите аварийный")
+	}
+	tags, err := e.R.List()
+	if err != nil {
+		return err
+	}
+	bal, err := e.R.Balance()
+	if err != nil {
+		return err
+	}
+	if bal.Override != s.Selected || !tags[s.Selected] {
+		return errors.New("активный ключ расходится с сохранённым состоянием; выполните reconcile")
+	}
+
+	next.Active = append(next.Active[:index], next.Active[index+1:]...)
+	next.Retired = make([]Retired, 0, len(s.Retired)+1)
+	for _, retired := range s.Retired {
+		if retired.Node.Tag != tag {
+			next.Retired = append(next.Retired, retired)
+		}
+	}
+	if len(next.Retired) >= e.C.MaxRetired {
+		return errors.New("достигнут предел отложенного удаления; сначала выполните очистку ключей")
+	}
+	now := e.Now()
+	next.Retired = append(next.Retired, Retired{Node: s.Active[index], After: now.Add(time.Duration(e.C.GraceSeconds) * time.Second)})
+	next.UpdatedAt = now
+	next.DiskHash = digest(configBytes(next.Active, next.Selected))
+	if err := e.R.Validate(next.Active, next.Selected); err != nil {
+		return errors.New("Xray отклонил конфигурацию после удаления аварийного ключа")
+	}
+	t := Transaction{Schema: 1, Created: now, Previous: s, PreviousFile: oldFile, PreviousTarget: s.Selected, Next: next}
+	if err := e.commitEmergencyChange(&t); err != nil {
+		return err
+	}
+	e.event("emergency_key_deleted", map[string]any{"tag": tag})
+	return nil
+}
+
+func (e *Engine) commitEmergencyChange(t *Transaction) error {
+	journal := encode(t)
+	if len(journal) > 16*1024*1024 {
+		return errors.New("изменение аварийного ключа превышает размер журнала")
+	}
+	if err := atomicWrite(e.journalPath(), journal, 0600); err != nil {
+		return err
+	}
+	return e.commit(t, false)
 }

@@ -32,7 +32,8 @@
         <span class="brand-symbol" aria-hidden="true"><i></i><i></i><i></i></span>
         <span>HOT<span>WATCHER</span><small>CONTROL PANEL</small></span>
       </a>
-      <div class="nav-label">РАЗДЕЛЫ</div>
+      <div class="mobile-nav-header"><span class="mobile-brand">HOT<span>WATCHER</span></span><button id="mobileMenuButton" class="button secondary compact" type="button" aria-expanded="false" aria-controls="panelNavigation">Разделы</button></div>
+      <div id="panelNavigation" class="sidebar-navigation">
       <nav aria-label="Разделы панели">
         <a class="nav-link active" href="#overview"><span class="nav-icon" aria-hidden="true">◈</span> Обзор</a>
         <a class="nav-link" href="#keys"><span class="nav-icon" aria-hidden="true">◇</span> Ключи</a>
@@ -46,11 +47,11 @@
         <div class="sidebar-presence"><span class="pulse-dot"></span> Локальная панель</div>
         <button id="logoutButton" class="text-button">Выйти <span aria-hidden="true">↗</span></button>
       </div>
+      </div>
     </aside>
 
     <main class="content">
       <header class="topbar">
-        <div class="mobile-brand">HOT<span>WATCHER</span></div>
         <div id="pageCaption" class="topbar-caption">Обзор подключения</div>
         <div class="topbar-right"><span id="xkeenTopStatus" class="top-status">XKeen: проверяю</span><span id="topStatus" class="top-status">Xray: проверяю</span><span id="versionLabel" class="version-pill">v—</span></div>
       </header>
@@ -61,7 +62,7 @@
         <section id="overview" class="section hero-section">
           <div class="hero-copy">
             <div class="eyebrow"><span class="eyebrow-line"></span> ОБЗОР СЕТИ</div>
-            <h1>Ваш маршрут.<br><em>Ваш выбор.</em></h1>
+            <h1 tabindex="-1">Ваш маршрут.<br><em>Ваш выбор.</em></h1>
             <p>Текущий ключ, доступность Xray и проверка нужных сайтов — без лишних действий и перезапусков.</p>
             <div class="hero-actions">
               <button id="syncButton" class="button primary">Синхронизировать ключи <span aria-hidden="true">↗</span></button>
@@ -86,22 +87,32 @@
 
         <div id="page-keys" class="page" data-page="keys" hidden>
         <section id="keys" class="section panel-section">
-          <div class="section-heading"><div><div class="eyebrow">01 / КЛЮЧИ</div><h2>Ваши подключения</h2><p>Быстрая смена ключа, закрепление выбранного и аварийный VLESS.</p></div><span id="keyCount" class="section-count">0 КЛЮЧЕЙ</span></div>
+          <div class="section-heading"><div><h1 tabindex="-1">Ваши подключения</h1><p>Выбор сразу переключает и закрепляет ключ без ожидания URL Test. Фоновый URL Test может заменить его при подтверждённой ошибке, если включён.</p></div><span id="keyCount" class="section-count">0 КЛЮЧЕЙ</span></div>
           <div class="mode-card panel"><div><span class="eyebrow">РЕЖИМ ВЫБОРА</span><h3 id="modeTitle">Автоматический</h3><p id="modeDescription">Текущий выбор сохраняется, пока другой ключ не пройдёт проверки и условия переключения.</p></div><div class="mode-actions"><button id="pinSelectedButton" class="button secondary compact">Закрепить текущий</button><button id="autoButton" class="button primary compact">Включить автовыбор</button></div></div>
-          <div id="keysWarning" class="warning-list" role="status" hidden></div>
+          <ul id="keysWarning" class="warning-list" aria-label="Состояние синхронизации" hidden></ul>
+          <div class="panel emergency-panel">
+            <div class="panel-head"><div><strong>Аварийный ключ</strong><span id="emergencyCurrent">Загрузка…</span></div><button id="forgetEmergencyButton" class="button secondary compact danger" type="button" aria-describedby="emergencyHint" hidden>Удалить аварийный ключ</button></div>
+            <p id="emergencyHint" class="emergency-hint" hidden></p>
+            <details class="emergency-import">
+              <summary>Добавить или заменить аварийный ключ</summary>
+              <p>Панель проверит конфигурацию Xray, применит и закрепит ключ. При ошибке URL Test аварийное применение всё равно возможно.</p>
+              <label for="emergencyInput">VLESS URI</label>
+              <textarea id="emergencyInput" rows="3" spellcheck="false" autocomplete="off" placeholder="vless://…"></textarea>
+              <div class="emergency-actions"><button id="emergencyButton" class="button primary compact" type="button">Применить аварийный ключ</button></div>
+            </details>
+          </div>
           <div class="table-card">
             <div class="table-toolbar"><div><strong>Список ключей</strong><span id="keysNote">Из сохранённого состояния</span></div><input id="keySearch" class="search-input" type="search" placeholder="Найти ключ…" aria-label="Поиск ключа"></div>
-            <div class="table-scroll"><table><thead><tr><th>КЛЮЧ</th><th>СОСТОЯНИЕ</th><th>ПРОВЕРКА КЛЮЧА</th><th class="actions-col">ДЕЙСТВИЯ</th></tr></thead><tbody id="keysBody"></tbody></table></div>
-            <div id="keysEmpty" class="empty-state" hidden>Подходящих ключей пока нет.</div>
+            <p class="table-scroll-hint" id="keyTableHint">Прокрутите таблицу вправо, чтобы увидеть действия.</p><div class="table-scroll" id="keyTable" tabindex="0" role="region" aria-label="Таблица ключей" aria-describedby="keyTableHint"><table><thead><tr><th>КЛЮЧ</th><th>СОСТОЯНИЕ</th><th>ПРОВЕРКА КЛЮЧА</th><th class="actions-col">ДЕЙСТВИЯ</th></tr></thead><tbody id="keysBody"></tbody></table></div>
+            <div id="keysEmpty" class="empty-state" hidden><p id="keysEmptyText">Список ключей пуст.</p><button id="clearKeySearch" type="button" class="button secondary compact" hidden>Очистить поиск</button></div>
           </div>
-          <div class="panel emergency-panel"><div class="panel-head"><div><strong>Аварийный ключ</strong><span id="emergencyCurrent">Не добавлен</span></div><span class="status-badge neutral">ПОМЕТКА КЛЮЧА</span></div><p>Вставьте один полный VLESS URI. Hot Watcher проверит конфигурацию Xray, добавит ключ и закрепит его. Аварийное применение возможно даже при ошибке URL Test.</p><label for="emergencyInput">VLESS URI</label><textarea id="emergencyInput" rows="3" spellcheck="false" autocomplete="off" placeholder="vless://…"></textarea><div class="emergency-actions"><button id="emergencyButton" class="button primary compact">Применить аварийный ключ</button><button id="forgetEmergencyButton" class="text-button">Убрать пометку аварийного</button></div><small>Аварийная пометка сохраняется и при включённом Auto до явного снятия. Снятие пометки не переключает выбранный ключ. URI не сохраняется в браузере.</small></div>
         </section>
         </div>
 
         <div id="page-url-test" class="page" data-page="url-test" hidden>
         <section id="url-test" class="section panel-section">
-          <div class="section-heading"><div><div class="eyebrow">02 / ПРОВЕРКА САЙТОВ</div><h2>URL Test</h2><p>Проверяет HTTPS через указанный ключ из самого роутера. Доступность сайтов на устройствах в сети, их DNS и перехват трафика XKeen эта проверка не подтверждает.</p></div><button id="testSelectedButton" class="button secondary">Проверить выбранный ключ <span aria-hidden="true">↗</span></button></div>
-          <div class="panel probe-mode-panel"><label class="probe-mode-label" for="economyChecks"><input id="economyChecks" type="checkbox" disabled><span><strong>Проверка через основной Xray</strong><small>По умолчанию проверки запускаются отдельно и не меняют рабочие правила. Включение через основной Xray требует явного разрешения в локальной конфигурации.</small></span></label><p id="probeModeNote" class="site-footnote">Проверки изолированы от рабочего Xray.</p></div>
+          <div class="section-heading"><div><h1 tabindex="-1">URL Test</h1><p>Проверяет HTTPS через указанный ключ из самого роутера. Доступность сайтов на устройствах в сети, их DNS и перехват трафика XKeen эта проверка не подтверждает.</p></div><button id="testSelectedButton" class="button secondary">Проверить выбранный ключ <span aria-hidden="true">↗</span></button></div>
+          <div class="panel probe-mode-panel"><label class="probe-mode-label" for="urlMonitorEnabled"><input id="urlMonitorEnabled" type="checkbox"><span><strong>Фоновый URL Test каждые 15 секунд</strong><small>Случайный сайт без повторов до конца круга. При повторной ошибке проверяются все ключи; если есть рабочая замена, она выбирается автоматически, в том числе для закреплённого ключа.</small></span></label><p class="site-footnote">Все проверки используют работающий Xray. Дополнительное ядро не запускается. Во время общей операции проверка ждёт; проверки не накладываются друг на друга.</p><p id="urlMonitorState" class="site-footnote" role="status">Загрузка состояния…</p><div id="urlMonitorResults" class="result-list"></div></div>
           <div class="url-grid">
             <div class="panel site-panel">
               <div class="panel-head"><div><strong>Обязательные сайты</strong><span>Изменения действуют сразу после сохранения</span></div><span id="siteCount" class="mini-count">0 / 12</span></div>
@@ -116,7 +127,7 @@
 
         <div id="page-dns" class="page" data-page="dns" hidden>
         <section class="section panel-section">
-          <div class="section-heading"><div><div class="eyebrow">03 / DNS</div><h2>DNS Xray</h2><p>Состояние встроенного DNS Xray, проверки DoH и управление автоматическим режимом. Настройки DNS Windows и Keenetic здесь не меняются.</p></div><button id="refreshDNSButton" class="button secondary compact">Обновить статус</button></div>
+          <div class="section-heading"><div><h1 tabindex="-1">DNS Xray</h1><p>Состояние встроенного DNS Xray, проверки DoH и управление автоматическим режимом. Настройки DNS Windows и Keenetic здесь не меняются.</p></div><button id="refreshDNSButton" class="button secondary compact">Обновить статус</button></div>
           <div class="dns-grid">
             <div class="panel"><div class="panel-head"><div><strong>Текущая конфигурация</strong><span id="dnsConfigFile">Загрузка…</span></div><span id="dnsBadge" class="status-badge neutral">—</span></div><p id="dnsServers" class="detail-text">Серверы: —</p><p id="dnsAppliedProviders" class="detail-text">Выбраны проверкой: —</p><p id="dnsParallel" class="detail-text">Параллельные запросы: —</p><p id="dnsNote" class="detail-text">—</p><p class="site-footnote">DNS auto хранится в отдельном фрагменте Xray; исходный <code>02_dns.json</code> может по-прежнему содержать только комментарий. Путь выше показывает файл с применёнными настройками.</p></div>
             <div class="panel"><div class="panel-head"><div><strong>Каталог DNS и выбор адресов</strong><span>Все адреса со скриншотов</span></div></div><p class="detail-text">Редактируйте строки: адрес без <code>#</code> участвует в проверке, строка с <code>#</code> исключена. Поддерживаются только перечисленные IP-адресные DoH. Другие адреса сохранены здесь для справки и при попытке включения получат конкретную причину отказа. Список пользовательских адресов не принимается из соображений безопасности. Яндекс по умолчанию исключён.</p><label class="field-label" for="dnsCatalogText">Список DNS (один адрес на строку)</label><textarea id="dnsCatalogText" class="dns-catalog-text" spellcheck="false" aria-describedby="dnsCatalogInfo"></textarea><p id="dnsCatalogInfo" class="site-footnote">Загрузка каталога…</p><label class="dns-option"><input id="dnsAutoSelect" type="checkbox" checked><span>Автоматически выбрать несколько лучших по проверке DNS</span></label><p class="detail-text">HotWatcher проверяет реальные DNS-ответы и задержку выбранных IP DoH и записывает до трёх самых быстрых доступных. После записи проверьте <code>xkeen -xtest</code> и в удобное время вручную выполните <code>xkeen -restart</code>. Панель не перезапускает Xray.</p><div class="tool-actions"><button id="dnsOnButton" class="button primary compact">Проверить и включить DNS auto</button><button id="dnsOffButton" class="button secondary compact">Откатить DNS auto</button></div></div>
@@ -127,9 +138,9 @@
 
         <div id="page-statuses" class="page" data-page="statuses" hidden>
         <section class="section panel-section">
-          <div class="section-heading"><div><div class="eyebrow">04 / СТАТУСЫ</div><h2>Отчёт о состоянии</h2><p>Чек-лист DNS и перехвата LAN, процессов, версий, выбранного ключа, маршрутов и журналов.</p></div></div>
+          <div class="section-heading"><div><h1 tabindex="-1">Отчёт о состоянии</h1><p>Чек-лист DNS и перехвата LAN, процессов, версий, выбранного ключа, маршрутов и журналов.</p></div></div>
           <div class="panel status-report-intro">
-            <div><strong>Диагностика без SSH</strong><p>Сбор читает состояние роутера, проверяет DNS короткими запросами и выбранный ключ через отдельный Xray. Он не перезапускает XKeen и не меняет маршруты сети. Проверки с роутера не подтверждают доступность сайтов на устройствах LAN.</p></div>
+            <div><strong>Диагностика без SSH</strong><p>Сбор читает состояние роутера и проверяет DNS короткими запросами. Дополнительный Xray и проверка xkeen -xtest не запускаются. Проверки с роутера не подтверждают доступность сайтов на устройствах LAN.</p></div>
             <button id="generateStatusReportButton" class="button primary" type="button">Собрать отчёт</button>
           </div>
           <p class="site-footnote">Адреса, UUID, токены и другие секреты скрываются в отчёте. Перед отправкой файла третьим лицам просмотрите его: имена процессов и фрагменты журналов могут содержать личные данные.</p>
@@ -142,7 +153,7 @@
 
         <div id="page-system" class="page" data-page="system" hidden>
         <section id="system" class="section system-section">
-          <div class="section-heading"><div><div class="eyebrow">05 / СИСТЕМА</div><h2>XKeen и Xray</h2><p>Статус службы, последние события и восстановление.</p></div><button id="refreshSystemButton" class="button secondary compact">Обновить статус</button></div>
+          <div class="section-heading"><div><h1 tabindex="-1">XKeen и Xray</h1><p>Статус службы, последние события и восстановление.</p></div><button id="refreshSystemButton" class="button secondary compact">Обновить статус</button></div>
           <div id="systemDiagnosis" class="system-diagnosis" role="status">Проверяю состояние Xray…</div>
           <div class="activity-panel" role="region" aria-label="Операции Hot Watcher"><div class="activity-main"><div><span class="eyebrow">HOT WATCHER · ОПЕРАЦИЯ</span><strong id="activityState">Проверяю…</strong><p id="activityMessage">Загружаю состояние задач.</p><p id="activityWebJob" class="activity-web-job" hidden></p></div><span id="activityElapsed" class="activity-elapsed">—</span></div><div class="activity-controls"><span>Текущая операция может завершиться перед паузой. Xray не останавливается.</span><div><button id="stopActivityButton" class="button secondary compact" disabled>Остановить фоновые задачи</button><button id="resumeActivityButton" class="button secondary compact" hidden>Возобновить фоновые задачи</button></div></div></div>
 <div class="system-grid"><div class="system-card"><span>XKEEN · КОМАНДА</span><strong id="xkeenState">Проверяю…</strong><p id="xkeenChecked">Команда xkeen -status</p></div><div class="system-card"><span>КОНФИГУРАЦИЯ · ФАЙЛ</span><strong id="configState">—</strong><p id="configDetail">Сверка файлов</p></div><div class="system-card"><span>ВОССТАНОВЛЕНИЕ</span><strong id="recoveryState">—</strong><p id="recoveryDetail">Проверка журнала</p></div></div>
@@ -163,14 +174,14 @@
 
         <div id="page-updates" class="page" data-page="updates" hidden>
         <section id="updates" class="section panel-section">
-          <div class="section-heading"><div><div class="eyebrow">06 / ОБНОВЛЕНИЯ</div><h2>Версия и обновления</h2><p>Проверка подписанных релизов и установка с автоматическим откатом при ошибке.</p></div></div>
+          <div class="section-heading"><div><h1 tabindex="-1">Версия и обновления</h1><p>Проверка подписанных релизов и установка с автоматическим откатом при ошибке.</p></div></div>
           <div class="update-grid"><div class="panel update-card"><span class="eyebrow">УСТАНОВЛЕНА</span><strong id="installedVersion">—</strong><small id="updateMode">Режим обновлений</small></div><div class="panel update-card"><span class="eyebrow">ДОСТУПНА</span><strong id="availableVersion">—</strong><small id="lastUpdateCheck">Проверка ещё не выполнялась</small></div><div class="panel update-card"><span class="eyebrow">РЕЗУЛЬТАТ</span><strong id="updateResult">—</strong><small id="updatePhase">Нет текущей установки</small></div></div>
           <div class="panel update-controls"><div><strong>Разрешённые версии</strong><p>Для перехода с 0.2.x на 0.3.0 выберите «Исправления и новые функции».</p><select id="updatePolicy" aria-label="Политика обновлений"><option value="patch">Только исправления</option><option value="minor">Исправления и новые функции</option></select><button id="savePolicyButton" class="button secondary compact">Сохранить</button></div><div class="update-actions"><button id="enableUpdateButton" class="button secondary" hidden>Включить обновления</button><button id="autoUpdateButton" class="button secondary">Автоустановка</button><button id="pauseUpdateButton" class="button secondary">Отключить обновления</button><button id="checkUpdateButton" class="button secondary">Проверить обновления</button><button id="installUpdateButton" class="button primary">Установить обновление</button></div></div>
           <div class="panel tool-panel"><div class="panel-head"><div><strong>Дополнительные настройки</strong><span id="updateAdvancedState">Состояние загрузки и паузы</span></div></div><div class="tool-actions"><button id="pauseInstallButton" class="button secondary compact">Приостановить установку</button><button id="resumeInstallButton" class="button secondary compact">Возобновить установку</button><button id="downloadUpdateButton" class="button secondary compact">Скачать пакет</button><button id="retryUpdateButton" class="button secondary compact">Повторить после сбоя</button></div><label class="field-label" for="pinnedVersion">Закрепить версию, например 0.3.9</label><input id="pinnedVersion" class="tool-input" type="text" autocomplete="off" spellcheck="false" placeholder="0.3.9"><div class="tool-actions"><button id="pinUpdateButton" class="button secondary compact">Закрепить версию</button><button id="unpinUpdateButton" class="button secondary compact">Снять ограничение</button></div><p class="site-footnote">Пауза откладывает установку, но оставляет проверку релизов включённой. Закрепление ограничивает выбранную версию; снимите его, чтобы вернуться к обычной политике.</p></div>
           <p class="update-footnote">Установщик проверяет подпись и хеш релиза. Во время установки служба Hot Watcher и панель могут кратко перезапуститься; XKeen и рабочий Xray продолжают работать.</p>
         </section>
         </div>
-        <footer class="footer"><span>HOT WATCHER · ВАША СЕТЬ ПОД КОНТРОЛЕМ</span><span>Работает локально · Без внешних ресурсов</span></footer>
+        <footer class="footer">Hot Watcher · Локальная панель</footer>
       </div>
     </main>
   </div>

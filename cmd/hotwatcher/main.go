@@ -26,12 +26,12 @@ func usage() {
 Основные команды:
   adopt          Первое подключение: сохранить старую конфигурацию и применить ключи
   keys           Сразу показать все ключи последней загрузки и сохранённые ключи
-  url-test [ТЕГ] Проверить сайты через выбранный ключ; другой тег доступен при выключенной экономной проверке
+  url-test [ТЕГ] Проверить сайты через любой применённый ключ в основном Xray
   sync           Обновить ключи подписки при работающем VPN
   hard-sync      Остановить XKeen, скачать подписку напрямую, запустить XKeen и применить ключи
   check-key      Проверить активный ключ и при сбое выбрать рабочий
-  select ИМЯ    Выбрать ключ по точному имени или тегу из keys
-  pin ИМЯ       Закрепить ключ и запретить автоматическую смену
+  select ИМЯ    Сразу выбрать и закрепить ключ без сетевой проверки
+  pin ИМЯ       Закрепить ключ; отдельный фоновый URL Test может заменить его
   auto          Снять закрепление и выбрать лучший доступный ключ
   emergency     Прочитать один VLESS URI из ввода и аварийно применить его
   status         Показать состояние службы и выбранный ключ
@@ -53,7 +53,7 @@ func advancedUsage() {
   keys --check       Заново измерить доступность применённых ключей
   dns status         Показать DNS-настройку Xray и автоматический выбор
   dns test           Проверить задержку доверенных DNS-серверов
-  dns verify         Проверить DNS напрямую и через выбранный ключ
+  dns verify         Прочитать DNS-файл и проверить API без второго Xray
   dns auto on|off    Включить автовыбор DNS или восстановить прежнюю настройку
   recovery status    Показать этап прерванного hard-sync и состояние блокировки
   recovery resume    Восстановить XKeen и продолжить прерванное применение
@@ -604,12 +604,16 @@ func ageText(d time.Duration) string {
 	return fmt.Sprintf("%d сек", seconds)
 }
 func daemon(c hw.Config, e *hw.Engine) error {
-	// The daemon can probe unattended. Its probes must not mutate the routing
-	// table of the Xray process serving the LAN, regardless of the UI setting.
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	// All probes use the running core; no auxiliary Xray is started.
 	backgroundConfig := c
-	backgroundConfig.ForceIsolatedChecks = true
 	background := hw.New(backgroundConfig)
 	background.ShouldStop = func() bool {
+		if ctx.Err() != nil {
+			return true
+		}
 		paused, err := hw.BackgroundPaused(c)
 		if err != nil || paused {
 			return true
@@ -623,8 +627,6 @@ func daemon(c hw.Config, e *hw.Engine) error {
 		return err
 	}
 	defer unlockDaemon()
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 	if c.WebUIEnabled {
 		go func() {
 			if err := serveWebUI(ctx, c, e); err != nil {
@@ -632,6 +634,33 @@ func daemon(c hw.Config, e *hw.Engine) error {
 			}
 		}()
 	}
+	// Independent cadence: a slow subscription download cannot create overlapping
+	// monitor jobs. Common locking skips busy ticks instead of queuing work.
+	monitorDone := make(chan struct{})
+	defer func() { cancel(); <-monitorDone }()
+	go func() {
+		defer close(monitorDone)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				monitor, err := background.URLMonitorStatus()
+				if err != nil || !monitor.Enabled || time.Now().Before(monitor.NextAt) {
+					continue
+				}
+				if background.ShouldStop() {
+					continue
+				}
+				if err := hw.WithLockNamed(c, "background URL Test", background.URLMonitorTick); err != nil && !errors.Is(err, hw.ErrBusy) {
+					hw.SafeLog(c, "url_monitor_error", map[string]any{"message": err.Error()})
+				}
+			}
+		}
+	}()
+
 	hw.SafeLog(c, "daemon_started", map[string]any{"interval_seconds": c.IntervalSeconds})
 	next := hw.NextSubscriptionCheck(c)
 	nextKeyCheck := time.Now().Add(time.Duration(c.KeyCheckSeconds) * time.Second)

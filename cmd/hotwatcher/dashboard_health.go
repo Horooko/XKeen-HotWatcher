@@ -95,7 +95,7 @@ func healthLoop(ctx context.Context, interval time.Duration, wake <-chan struct{
 }
 
 // nil means /proc could not be inspected reliably, not that Xray is stopped.
-// Ignore our own `xray api`, validation and isolated probe subprocesses.
+// Ignore API clients and any externally launched diagnostic subprocesses.
 func xrayProcessRunning(procDir, binary, configDir, stateDir string) *bool {
 	running, err := hw.XrayServerRunning(procDir, binary, configDir, stateDir)
 	if err != nil {

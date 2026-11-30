@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	hw "local/xkeen-hot-watcher/internal/hotwatcher"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -126,5 +129,54 @@ func TestFetchWithoutVPNSuccess(t *testing.T) {
 	})
 	if err != nil || string(body) != "keys" || strings.Join(calls, ",") != "stop,fetch,start" {
 		t.Fatalf("body=%q err=%v calls=%v", body, err, calls)
+	}
+}
+
+func TestRunXKeenCommandLimitsHungHook(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "xkeen")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 30 &\nwait\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := runXKeenCommand(ctx, script, "-stop")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("hung XKeen returned %v; want deadline exceeded", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("hung XKeen returned after %v", took)
+	}
+}
+
+func TestHardSyncProgressAfterError(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		stage        string
+		mayBeStopped bool
+		applyStarted bool
+		wantJournal  bool
+	}{
+		{name: "restart verified and download failed", stage: "applying"},
+		{name: "restart not verified", stage: "starting_xkeen", mayBeStopped: true, wantJournal: true},
+		{name: "application attempted", stage: "applying", applyStarted: true, wantJournal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := hw.New(hw.Config{StateDir: filepath.Join(t.TempDir(), "state")})
+			if err := e.RecordHardSync(tc.stage, tc.mayBeStopped, ""); err != nil {
+				t.Fatal(err)
+			}
+			cause := errors.New("hard-sync failed")
+			if err := finishHardSyncProgress(e, cause, tc.stage, tc.mayBeStopped, tc.applyStarted); !errors.Is(err, cause) {
+				t.Fatalf("lost original failure: %v", err)
+			}
+			progress, err := e.HardSyncProgress()
+			if err != nil || (progress != nil) != tc.wantJournal {
+				t.Fatalf("unexpected recovery journal: %+v, %v", progress, err)
+			}
+			if progress != nil && (progress.Stage != "failed" || progress.XKeenMayBeStopped != tc.mayBeStopped) {
+				t.Fatalf("incorrect recovery state: %+v", progress)
+			}
+		})
 	}
 }

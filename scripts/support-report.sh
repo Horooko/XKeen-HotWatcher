@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 umask 077
-FILE="/tmp/hotwatcher-support-$(date +%Y%m%d-%H%M%S).txt"
+REPORT_DIR="$(mktemp -d /tmp/hotwatcher-support.XXXXXX)"
+FILE="$REPORT_DIR/report.txt"
 {
  echo '=== LOCAL TIME ==='; date
  echo '=== ARCH ==='; uname -m

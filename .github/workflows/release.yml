@@ -82,7 +82,10 @@ jobs:
             cp "release-out/hotwatcher_${RELEASE_TAG}_linux_${arch}" "release-out/package-${arch}/dist/hotwatcher-linux-${arch}"
             cp "release-out/hotwatcher-updater_linux_${arch}" "release-out/package-${arch}/dist/hotwatcher-updater-linux-${arch}"
             cp install.sh "release-out/package-${arch}/"
-            cp README.md LICENSE "release-out/package-${arch}/"
+            cp README.md LICENSE THIRD_PARTY.md "release-out/package-${arch}/"
+            cp -r third_party "release-out/package-${arch}/"
+            mkdir -p "release-out/package-${arch}/cmd/hotwatcher/ui"
+            cp cmd/hotwatcher/ui/hotwatcher-flags-OFL.txt "release-out/package-${arch}/cmd/hotwatcher/ui/"
             cp -r docs "release-out/package-${arch}/"
             cp -r scripts "release-out/package-${arch}/"
             (cd "release-out/package-${arch}/dist" && sha256sum * > SHA256SUMS)

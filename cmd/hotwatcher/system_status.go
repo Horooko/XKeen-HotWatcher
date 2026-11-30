@@ -36,8 +36,9 @@ type xkeenStatus struct {
 }
 
 type startupCommandResult struct {
-	OK    bool     `json:"ok"`
-	Lines []string `json:"lines"`
+	Skipped bool     `json:"skipped,omitempty"`
+	OK      bool     `json:"ok"`
+	Lines   []string `json:"lines"`
 }
 
 type startupCheckResult struct {
@@ -103,7 +104,7 @@ func readStartupCommand(parent context.Context, command string, args ...string) 
 
 func checkXKeenStartup(parent context.Context, outboundMark int) startupCheckResult {
 	return startupCheckResult{
-		ConfigTest:   readStartupCommand(parent, xkeenCommand, "-xtest"),
+		ConfigTest:   startupCommandResult{Skipped: true, Lines: []string{"Второй Xray не запускается; семантическая проверка конфигурации пропущена"}},
 		PBRStatus:    readStartupCommand(parent, xkeenCommand, "-pbr", "status"),
 		ProxyStatus:  readXKeenEntwareProxyMode(),
 		OutboundMark: outboundMark,
@@ -111,7 +112,7 @@ func checkXKeenStartup(parent context.Context, outboundMark int) startupCheckRes
 }
 
 func startupCheckError(result startupCheckResult) error {
-	if !result.ConfigTest.OK {
+	if !result.ConfigTest.OK && !result.ConfigTest.Skipped {
 		return errors.New("xkeen -xtest не прошёл; конфигурация Xray требует проверки")
 	}
 	if !result.PBRStatus.OK {

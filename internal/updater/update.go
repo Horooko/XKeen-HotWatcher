@@ -843,7 +843,7 @@ func check(ctx context.Context, c Config, s *State) (Manifest, Release, Asset, e
 			if !ok || !eligible(current, r.TagName, c.Policy) {
 				continue
 			}
-			if c.PinnedVersion != "" && strings.TrimPrefix(r.TagName, "v") != c.PinnedVersion {
+			if c.PinnedVersion != "" && strings.TrimPrefix(r.TagName, "v") != strings.TrimPrefix(c.PinnedVersion, "v") {
 				continue
 			}
 			if old, yes := semver(best.Version); yes && (v[0] < old[0] || v[0] == old[0] && v[1] < old[1] || v[0] == old[0] && v[1] == old[1] && v[2] <= old[2]) {
@@ -966,7 +966,7 @@ func guarded(c Config) error {
 	return nil
 }
 
-func apply(ctx context.Context, c Config, m Manifest, a Asset, source string, s *State) error {
+func apply(ctx context.Context, automatic bool, m Manifest, a Asset, source string, s *State) error {
 	unlock, e := lock()
 	if e != nil {
 		return e
@@ -975,14 +975,16 @@ func apply(ctx context.Context, c Config, m Manifest, a Asset, source string, s 
 	if _, e = os.Lstat(journalPath()); e == nil {
 		return errors.New("recover pending update first")
 	}
-	latestConfig, e := loadConfig()
+	c, e := loadConfig()
 	if e != nil {
 		return e
 	}
-	if c.Mode == "auto" && latestConfig.Mode != "auto" {
+	if automatic && c.Mode != "auto" {
 		return errors.New("automatic installation was disabled during download")
 	}
-	c = latestConfig
+	if c.PinnedVersion != "" && (automatic || m.Version != strings.TrimPrefix(c.PinnedVersion, "v")) {
+		return errors.New("version pin prevents installation of the downloaded update")
+	}
 	latestState := readState()
 	if latestState.Invalid {
 		return errors.New("updater state invalid")

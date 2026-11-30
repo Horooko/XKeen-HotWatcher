@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 type Node struct {
@@ -28,9 +29,12 @@ type Node struct {
 	Outbound  map[string]any `json:"outbound"`
 }
 type Parsed struct {
-	Nodes   []Node
-	Skipped int
+	Nodes      []Node
+	Skipped    int
+	SkippedTLS int
 }
+
+var errTLSDisabled = errors.New("TLS node encountered; allow_tls_nodes is false")
 
 func tlsConfig(c Config) (*tls.Config, error) {
 	roots, e := x509.SystemCertPool()
@@ -135,6 +139,10 @@ func Parse(b []byte, c Config) (Parsed, error) {
 			return p, fmt.Errorf("unrecognized subscription line %d (content redacted)", n+1)
 		}
 		node, e := parseVLESS(line, c)
+		if errors.Is(e, errTLSDisabled) {
+			p.SkippedTLS++
+			continue
+		}
 		if e != nil {
 			return p, fmt.Errorf("VLESS line %d: %w", n+1, e)
 		}
@@ -144,6 +152,9 @@ func Parse(b []byte, c Config) (Parsed, error) {
 		}
 	}
 	if len(p.Nodes) == 0 {
+		if p.SkippedTLS > 0 {
+			return p, fmt.Errorf("в подписке есть только отключённые ключи VLESS+TLS (%d); для их импорта включите allow_tls_nodes в config.json. Список ключей сохранён", p.SkippedTLS)
+		}
 		return p, errors.New("no supported VLESS nodes: old configuration is kept")
 	}
 	if len(p.Nodes) > c.MaxNodes {
@@ -206,9 +217,6 @@ func parseVLESS(s string, c Config) (Node, error) {
 	security := q.Get("security")
 	if security != "reality" && security != "tls" {
 		return n, errors.New("only explicit reality/tls nodes are accepted")
-	}
-	if security == "tls" && !c.AllowTLS {
-		return n, errors.New("TLS node encountered; allow_tls_nodes is false")
 	}
 	flow := q.Get("flow")
 	if flow != "" && flow != "xtls-rprx-vision" {
@@ -300,6 +308,9 @@ func parseVLESS(s string, c Config) (Node, error) {
 		}
 		ss["xhttpSettings"] = map[string]any{"path": q.Get("path"), "host": q.Get("host"), "mode": mode}
 	}
+	if security == "tls" && !c.AllowTLS {
+		return n, errTLSDisabled
+	}
 	n.Outbound = map[string]any{"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{"address": u.Hostname(), "port": port, "users": []any{map[string]any{"id": strings.ToLower(id), "encryption": "none", "flow": flow}}}}}, "streamSettings": ss}
 	n.Tag = TagPrefix + digest(encode(n.Outbound))[:24]
 	n.Outbound["tag"] = n.Tag
@@ -312,7 +323,11 @@ func parseVLESS(s string, c Config) (Node, error) {
 		return r
 	}, u.Fragment)
 	if len(n.Name) > 160 {
-		n.Name = n.Name[:160]
+		end := 160
+		for !utf8.RuneStart(n.Name[end]) {
+			end--
+		}
+		n.Name = n.Name[:end]
 	}
 	return n, nil
 }

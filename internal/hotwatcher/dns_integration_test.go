@@ -1,7 +1,6 @@
 package hotwatcher
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,25 +27,13 @@ func TestGeneratedDNSWithInstalledXray(t *testing.T) {
 	if err := validateDNSStaged(c, src.path, prepared); err != nil {
 		t.Fatal(err)
 	}
-	root, err := parseDNSFragment(prepared)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var dns map[string]json.RawMessage
-	if err := json.Unmarshal(root["dns"], &dns); err != nil {
-		t.Fatal(err)
-	}
-	direct := map[string]any{"tag": "hw-dns-direct", "protocol": "freedom", "settings": map[string]any{}}
-	if _, err := New(c).probeDNSRoute(dns, direct); err != nil {
-		t.Fatalf("prepared DNS did not answer through installed Xray: %v", err)
-	}
 	if err := os.WriteFile(src.path, prepared, 0600); err != nil {
 		t.Fatal(err)
 	}
 	e := New(c)
 	e.R = &fakeRuntime{}
 	verification, err := e.DNSVerify()
-	if err != nil || !verification.Direct.Success || verification.SelectedVLESS.Checked {
+	if err != nil || verification.Direct.Checked || verification.SelectedVLESS.Checked {
 		t.Fatalf("DNS verification claimed an untested VLESS route: %+v, %v", verification, err)
 	}
 }

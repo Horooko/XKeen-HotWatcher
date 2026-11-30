@@ -374,13 +374,7 @@ func (w *webUI) generateStatusReport(ctx context.Context) statusReport {
 	report.add("XKeen -status", fixedReadCommand(ctx, xkeenCommand, "-status")...)
 	report.add("XKeen -pbr status", fixedReadCommand(ctx, xkeenCommand, "-pbr", "status")...)
 	report.add("Проксирование Entware XKeen", readXKeenEntwareProxyMode().Lines...)
-	xtest := fixedReadCommand(ctx, xkeenCommand, "-xtest")
-	report.add("XKeen -xtest (только синтаксис)", xtest...)
-	if strings.Contains(strings.Join(xtest, "\n"), "Configuration OK.") {
-		report.Checks = append(report.Checks, newStatusCheck("xray-syntax", "Xray и ключ", "Синтаксис конфигурации", "ok", "xkeen -xtest: Configuration OK; работа трафика проверяется отдельно"))
-	} else {
-		report.Checks = append(report.Checks, newStatusCheck("xray-syntax", "Xray и ключ", "Синтаксис конфигурации", "issue", "xkeen -xtest не подтвердил корректную конфигурацию"))
-	}
+	report.add("Проверка конфигурации", "Второй Xray и xkeen -xtest не запускаются. Доступность основного процесса и API показана отдельно.")
 	if last, err := w.engine.LastURLTest(); err == nil && last != nil {
 		lines := []string{fmt.Sprintf("Дата: %s; успешен: %v; сайтов: %d", last.Time.Format(time.RFC3339), last.Passed, len(last.Results))}
 		for _, result := range last.Results {
@@ -389,13 +383,6 @@ func (w *webUI) generateStatusReport(ctx context.Context) statusReport {
 		report.add("Последний URL Test (сохранённый, не новый)", lines...)
 	} else {
 		report.add("Последний URL Test", "Нет сохранённого результата")
-	}
-	if latency, err := w.engine.SelectedIsolatedHTTPSProbeContext(ctx); err == nil {
-		report.add("Выбранный ключ", fmt.Sprintf("HTTPS-проба через отдельный временный Xray: %d мс", latency.Milliseconds()), "Проверка не измеряет ICMP ping и не подтверждает маршрут с ПК через LAN.")
-		report.Checks = append(report.Checks, newStatusCheck("selected-probe", "Xray и ключ", "Проба выбранного ключа", "info", fmt.Sprintf("Отдельный Xray: %d мс; не подтверждает маршрут клиента LAN", latency.Milliseconds())))
-	} else {
-		report.add("Выбранный ключ", "HTTPS-проба через отдельный временный Xray неуспешна или недоступна", "Проверка не переключала ключи и не меняла работающий Xray.")
-		report.Checks = append(report.Checks, newStatusCheck("selected-probe", "Xray и ключ", "Проба выбранного ключа", "unknown", "Отдельная HTTPS-проба неуспешна или недоступна; ключ не переключался"))
 	}
 	logs := readXrayLogSettings(w.config.ConfigDir)
 	if !logs.ConfigKnown {

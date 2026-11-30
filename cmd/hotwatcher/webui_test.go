@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	hw "local/xkeen-hot-watcher/internal/hotwatcher"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,33 @@ import (
 	"testing"
 	"time"
 )
+
+func TestWebUIPublicAssetsRevalidateWithoutCachingAPI(t *testing.T) {
+	const host = "127.0.0.1:8787"
+	w := &webUI{hosts: map[string]bool{host: true}}
+	handler := w.handler()
+	get := func(path, etag string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://"+host+path, nil)
+		req.Header.Set("If-None-Match", etag)
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		return out
+	}
+	const path = "/assets/hotwatcher-flags.woff2"
+	first := get(path, "")
+	etag := first.Header().Get("ETag")
+	if first.Code != http.StatusOK || etag == "" || first.Body.Len() == 0 || first.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("wrong font response: %d, %d bytes, %v", first.Code, first.Body.Len(), first.Header())
+	}
+	cached := get(path, etag)
+	if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 || cached.Header().Get("ETag") != etag {
+		t.Fatalf("wrong revalidation response: %d, %d bytes, %v", cached.Code, cached.Body.Len(), cached.Header())
+	}
+	api := get("/api/overview", etag)
+	if api.Code != http.StatusUnauthorized || api.Header().Get("Cache-Control") != "no-store" || api.Header().Get("ETag") != "" {
+		t.Fatalf("wrong API cache policy: %d, %v", api.Code, api.Header())
+	}
+}
 
 func TestWebUIRequiresSessionAndCSRFToEditSites(t *testing.T) {
 	c := hw.Defaults()
@@ -166,14 +194,26 @@ func TestWebUIRequiresSessionAndCSRFToEditSites(t *testing.T) {
 	if got := call("POST", "/api/activity/resume", nil, cookie, session.CSRF); got.Code != 200 {
 		t.Fatalf("background resume failed: %d %s", got.Code, got.Body.String())
 	}
-	if got := call("PUT", "/api/probe-mode", []byte(`{"economy_checks":false}`), cookie, session.CSRF); got.Code != 200 {
+	if got := call("PUT", "/api/probe-mode", []byte(`{"economy_checks":false}`), cookie, session.CSRF); got.Code != 409 {
 		t.Fatalf("probe mode setting failed: %d %s", got.Code, got.Body.String())
 	}
-	if enabled, err := c.EconomyChecks(); err != nil || enabled {
+	if enabled, err := c.EconomyChecks(); err != nil || !enabled {
 		t.Fatalf("probe mode setting not persisted: %v, %v", enabled, err)
 	}
 	if got := call("PUT", "/api/probe-mode", []byte(`{"economy_checks":true}`), cookie, session.CSRF); got.Code != 200 {
 		t.Fatalf("probe mode setting failed: %d %s", got.Code, got.Body.String())
+	}
+	for _, auth := range []struct {
+		cookie *http.Cookie
+		csrf   string
+		code   int
+	}{{nil, "", 403}, {cookie, "", 403}, {cookie, session.CSRF, 200}} {
+		if got := call("PUT", "/api/url-monitor", []byte(`{"enabled":false}`), auth.cookie, auth.csrf); got.Code != auth.code {
+			t.Fatalf("monitor auth status %d want %d", got.Code, auth.code)
+		}
+	}
+	if status, err := hw.New(c).URLMonitorStatus(); err != nil || status.Enabled {
+		t.Fatalf("monitor setting not persisted: %+v %v", status, err)
 	}
 	if got := call("POST", "/api/emergency", []byte(`{"uri":"vless://secret"}`), cookie, ""); got.Code != 403 {
 		t.Fatalf("emergency without CSRF accepted: %d", got.Code)
@@ -258,6 +298,82 @@ func TestWebUIRequiresSessionAndCSRFToEditSites(t *testing.T) {
 	}
 	if got := call("POST", "/api/login", []byte(`{"token":"`+newToken+`"}`), nil, ""); got.Code != 200 {
 		t.Fatalf("new token login failed: %d %s", got.Code, got.Body.String())
+	}
+}
+
+func TestWebUISessionLimitPrunesExpiredAndOldest(t *testing.T) {
+	c := hw.Defaults()
+	c.StateDir = filepath.Join(t.TempDir(), "state")
+	w, err := newWebUI(c, hw.New(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	w.sessions["expired"] = webSession{Expires: now.Add(-time.Minute)}
+	for i := range maxWebSessions {
+		id := fmt.Sprintf("%064x", i)
+		w.sessions[id] = webSession{Expires: now.Add(time.Hour + time.Duration(i)*time.Second), Token: w.token}
+	}
+	login := httptest.NewRequest("POST", "http://"+c.WebUIListen+"/api/login", strings.NewReader(`{"token":"`+w.token+`"}`))
+	login.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	w.handler().ServeHTTP(response, login)
+	if response.Code != http.StatusOK || len(response.Result().Cookies()) != 1 {
+		t.Fatalf("login failed: status %d", response.Code)
+	}
+	if len(w.sessions) != maxWebSessions {
+		t.Fatalf("got %d sessions, want %d", len(w.sessions), maxWebSessions)
+	}
+	for _, id := range []string{"expired", strings.Repeat("0", 64)} {
+		if _, ok := w.sessions[id]; ok {
+			t.Fatalf("old session still present: %s", id)
+		}
+	}
+	if _, ok := w.sessions[response.Result().Cookies()[0].Value]; !ok {
+		t.Fatal("new login session was not retained")
+	}
+}
+
+func TestWebUIConcurrentTokenRotationsApplyOnlyOnce(t *testing.T) {
+	c := hw.Defaults()
+	c.StateDir = filepath.Join(t.TempDir(), "state")
+	w, err := newWebUI(c, hw.New(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldToken := w.token
+	id, csrf := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	w.sessions[id] = webSession{CSRF: csrf, Token: oldToken, Expires: time.Now().Add(time.Hour)}
+	handler := w.handler()
+	type outcome struct {
+		code  int
+		token string
+	}
+	start := make(chan struct{})
+	done := make(chan outcome, 2)
+	for _, next := range []string{"first-replacement-token", "second-replacement-token"} {
+		go func() {
+			request := httptest.NewRequest("PUT", "http://"+c.WebUIListen+"/api/token", strings.NewReader(`{"current":"`+oldToken+`","new":"`+next+`"}`))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-HW-CSRF", csrf)
+			request.AddCookie(&http.Cookie{Name: "hw_session", Value: id})
+			response := httptest.NewRecorder()
+			<-start
+			handler.ServeHTTP(response, request)
+			done <- outcome{code: response.Code, token: next}
+		}()
+	}
+	close(start)
+	first, second := <-done, <-done
+	if first.code != http.StatusOK {
+		first, second = second, first
+	}
+	if first.code != http.StatusOK || second.code != http.StatusForbidden {
+		t.Fatalf("competing rotations returned %d and %d", first.code, second.code)
+	}
+	persisted, err := webToken(c)
+	if err != nil || persisted != first.token || w.token != persisted || len(w.sessions) != 0 {
+		t.Fatalf("rotation did not keep the winning token and invalidate sessions: %v", err)
 	}
 }
 
