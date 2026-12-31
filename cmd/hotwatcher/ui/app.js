@@ -4,6 +4,7 @@
   let csrf = "";
   let current = null;
   let sitesDirty = false;
+  let savingSites = false;
   let keyRowsSnapshot;
   let updatePolicyDirty = false;
   let updatePolicyRevision = 0;
@@ -88,18 +89,39 @@
     const serverJob = state?.web_job && ["queued", "waiting", "running"].includes(state.web_job.state) ? state.web_job : null;
     const localJob = webJob && ["queued", "waiting", "running"].includes(webJob.state) ? webJob : null;
     const visibleJob = serverJob || localJob;
-    text("activityState", busy ? (stopRequested ? "Завершает перед паузой: " : "Выполняется: ") + (lock.operation || "операция") : visibleJob ? "Задача панели: " + (visibleJob.action || "операция") : paused ? "Фоновые задачи приостановлены" : "Нет операции под общей блокировкой");
-    text("activityMessage", state?.message || (busy ? "Ожидайте завершения текущей операции." : visibleJob ? "Задача выполняется или ожидает блокировки." : paused ? "Новые фоновые задачи не запускаются." : "Задачи панели без блокировки могут выполняться отдельно."));
-    text("activityElapsed", busy ? elapsedLabel(state?.elapsed_seconds) : serverJob ? elapsedLabel(serverJob.elapsed_seconds) : "—");
+    const operation = (lock.operation || "").replace(/^(web|background) /, "");
+    const lockName = actionNames[operation] || operation || "операция";
+    const jobName = actionNames[visibleJob?.action] || visibleJob?.action || "операция";
+    const title = busy ? (stopRequested ? "Завершает перед паузой: " : "Выполняется: ") + lockName
+      : visibleJob ? "Задача панели: " + jobName
+      : paused ? "Фоновые задачи приостановлены" : "Нет общей блокировки";
+    text("activityState", title);
+    const message = busy && state.message && state.message !== "Операция выполняется" ? state.message : "";
+    $("activityMessage").hidden = !message;
+    if (message) text("activityMessage", message);
+    const elapsed = busy ? state.elapsed_seconds : serverJob?.elapsed_seconds;
+    $("activityElapsed").hidden = elapsed == null;
+    if (elapsed != null) text("activityElapsed", elapsedLabel(elapsed));
     $("activityWebJob").hidden = !visibleJob;
     if (visibleJob) {
-      const sameLocalJob = serverJob && localJob?.id === serverJob.id;
-      const detail = serverJob ? sameLocalJob ? localJob.message : "выполняется или ожидает блокировки" : localJob.message || "ожидает завершения";
-      text("activityWebJob", (visibleJob.state === "running" ? "Запрос из панели: " : "В очереди панели: ") + (visibleJob.action || "операция") + " · " + detail + (busy && serverJob ? " · " + elapsedLabel(serverJob.elapsed_seconds) : ""));
+      const detail = !serverJob || localJob?.id === serverJob.id ? localJob?.message : "";
+      const lines = [];
+      if (busy && lock.operation !== "web " + visibleJob.action) {
+        lines.push((visibleJob.state === "running" ? "Запрос из панели: " : "В очереди панели: ") + jobName);
+        if (serverJob?.elapsed_seconds != null) lines.push(elapsedLabel(serverJob.elapsed_seconds));
+      }
+      if (detail !== jobName) lines.push(detail || "Задача выполняется или ожидает блокировки.");
+      $("activityWebJob").hidden = !lines.length;
+      text("activityWebJob", lines.join("\n"));
     }
+    $("activityHint").hidden = false;
+    $("stopActivityButton").hidden = paused;
     $("stopActivityButton").disabled = state?.can_stop !== true || paused || stopRequested;
     $("resumeActivityButton").hidden = !paused;
     $("resumeActivityButton").disabled = !paused;
+    text("activityHint", paused
+      ? "Снимите паузу, чтобы после перезапуска XKeen выбор ключа восстановился автоматически."
+      : "Пауза действует после текущего этапа. Xray и ручные задачи продолжают работать.");
   }
   async function refreshActivity() {
     if (activityRefreshing) return;
@@ -109,7 +131,11 @@
       if (error.status !== 401) {
         text("activityState", "Состояние операций недоступно");
         text("activityMessage", error.message);
-        text("activityElapsed", "—");
+        $("activityMessage").hidden = false;
+        $("activityElapsed").hidden = true;
+        $("activityWebJob").hidden = true;
+        $("activityHint").hidden = true;
+        $("stopActivityButton").hidden = false;
         $("stopActivityButton").disabled = true;
         $("resumeActivityButton").hidden = true;
       }
@@ -133,7 +159,13 @@
     $("operationIcon").replaceChildren(uiIcon(state === "succeeded" ? "check" : state === "failed" ? "warning" : "refresh"));
   }
   function showLogin(error) {
+    current = null;
+    currentActivity = null;
     sitesDirty = false;
+    subscriptionIntervalDirty = false;
+    for (const id of ["emergencyInput", "subscriptionURL", "currentToken", "newToken"]) $(id).value = "";
+    $("operationBanner").hidden = true;
+    keyRowsLimit = keyPageSize;
     keyRowsSnapshot = undefined;
     updatePolicyDirty = false;
     updatePolicyRevision++;
@@ -145,23 +177,39 @@
     selectedPriorityKeys.clear();
     currentLAN = null;
     previousLAN = null;
-    statusReport = null;
-    $("statusReportActions").hidden = true;
-    $("statusReportSections").replaceChildren();
+    resetStatusReport();
+    $("sessionLoading").hidden = true;
+    document.title = "Вход — Hot Watcher";
     $("loginScreen").hidden = false;
     $("appScreen").hidden = true;
-    if (error) { $("loginError").hidden = false; text("loginError", error); }
+    $("loginError").hidden = !error;
+    $("loginError").textContent = error || "";
     $("tokenInput").focus();
   }
   function showApp() {
+    $("sessionLoading").hidden = true;
     $("loginScreen").hidden = true;
     $("appScreen").hidden = false;
     navigate();
-    refreshSystem();
-    refreshActivity();
+    if (activePage() !== "system") {
+      refreshSystem();
+      refreshActivity();
+    }
   }
 
-  function activePage() { const name = location.hash.slice(1); return pageTitles[name] ? name : "overview"; }
+  function activePage() {
+    const name = location.hash.slice(1).split("?", 1)[0];
+    return Object.hasOwn(pageTitles, name) ? name : "overview";
+  }
+
+  // Keep the filter in the fragment. Typing should not add history entries.
+  function filterKeys() {
+    const query = $("keySearch").value;
+    const fragment = query ? "#keys?" + new URLSearchParams({ q: query }) : "#keys";
+    window.history.replaceState(null, "", fragment);
+    if (current) renderKeys(current.keys);
+  }
+
   function setMobileMenu(open) {
     $("mobileMenuButton").setAttribute("aria-expanded", String(open));
     $("panelNavigation").classList.toggle("menu-open", open);
@@ -169,21 +217,30 @@
 
   function navigate(event) {
     const page = activePage();
+    if (page === "keys") {
+      const query = new URLSearchParams(location.hash.slice("#keys".length)).get("q") || "";
+      if ($("keySearch").value !== query) {
+        $("keySearch").value = query;
+        if (current) renderKeys(current.keys);
+      }
+    }
     for (const section of document.querySelectorAll("[data-page]")) {
       section.hidden = section.dataset.page !== page;
       if (!section.hidden && event?.type === "hashchange") section.querySelector("h1")?.focus({ preventScroll: true });
     }
     for (const link of document.querySelectorAll(".nav-link")) {
       const active = link.getAttribute("href") === "#" + page;
-      link.classList.toggle("active", active);
       if (active) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
     setMobileMenu(false);
-    text("pageCaption", pageTitles[page]);
+    $("versionLabel").hidden = page === "updates";
+    if (csrf) document.title = pageTitles[page] + " — Hot Watcher";
     window.scrollTo(0, 0);
-    if (csrf && page === "system") refreshSystem();
-    if (csrf && page === "system") refreshActivity();
+    if (csrf && page === "system") {
+      refreshSystem();
+      refreshActivity();
+    }
     if (csrf && page === "dns") refreshDNS();
     if (csrf && page === "updates") refreshUpdate();
   }
@@ -206,82 +263,86 @@
     return svg;
   }
 
-  function renderStatusReport(report) {
-    const checklist = $("statusReportChecklist");
-    checklist.replaceChildren();
-    const checks = Array.isArray(report.checks) ? report.checks : [];
-    if (checks.length) {
-      const counts = { ok: 0, issue: 0, unknown: 0, info: 0 };
-      const groups = new Map();
-      for (const check of checks) {
-        const state = Object.hasOwn(counts, check.state) ? check.state : "info";
-        counts[state]++;
-        const name = check.group || "Прочее";
-        if (!groups.has(name)) groups.set(name, []);
-        groups.get(name).push({ ...check, state });
-      }
-      const summary = make("div", "status-check-summary");
-      for (const [state, label] of [["ok", "Пройдено"], ["issue", "Требует внимания"], ["unknown", "Нет данных"], ["info", "Информация"]]) {
-        const item = make("div", "status-check-count " + state);
-        item.append(make("strong", "", String(counts[state])), make("span", "", label));
-        summary.append(item);
-      }
-      checklist.append(summary);
-      for (const [name, items] of groups) {
-        const group = make("section", "panel status-check-group");
-        group.append(make("h3", "", name));
-        const list = make("div", "status-check-list");
-        for (const check of items) {
-          const row = make("div", "status-check-row " + check.state);
-          const icon = make("span", "status-check-icon");
-          icon.append(uiIcon(({ ok: "check", issue: "warning", unknown: "unknown" })[check.state] || "info"));
-          icon.setAttribute("aria-hidden", "true");
-          const body = make("div", "status-check-body");
-          body.append(make("strong", "", check.title || "Проверка"));
-          if (check.detail) body.append(make("p", "", check.detail));
-          row.append(icon, body, make("span", "status-check-label", check.state === "ok" ? "ОК" : check.state === "issue" ? "ПРОБЛЕМА" : check.state === "unknown" ? "НЕТ ДАННЫХ" : "СВЕДЕНИЯ"));
-          list.append(row);
-        }
-        group.append(list);
-        checklist.append(group);
-      }
-    }
-    checklist.hidden = !checks.length;
-    const sections = $("statusReportSections");
-    sections.replaceChildren();
-    for (const section of Array.isArray(report.sections) ? report.sections : []) {
-      const card = make("section", "panel status-report-section");
-      card.append(make("h3", "", section.title || "Раздел"));
-      card.append(make("pre", "", Array.isArray(section.lines) ? section.lines.join("\n") : "Нет данных"));
-      sections.append(card);
-    }
-    const details = $("statusReportDetails");
-    details.hidden = !sections.children.length;
-    details.open = !checks.length;
-    const duration = Number.isFinite(report.duration_ms) ? ` · ${Math.round(report.duration_ms / 1000)} с` : "";
-    text("statusReportState", "Собран " + dateLabel(report.generated_at) + " · " + checks.length + " проверок · " + sections.children.length + " разделов" + duration + (report.partial ? " · Отчёт неполный" : "") + ". Снимок не обновляется автоматически.");
-    $("statusReportActions").hidden = false;
-  }
-  async function generateStatusReport() {
-    if (statusReportLoading) return;
-    statusReportLoading = true;
+  function resetStatusReport(loading = false) {
     statusReport = null;
+    statusReportLoading = loading;
+    $("generateStatusReportButton").disabled = loading;
+    $("statusReportIntro").hidden = loading;
+    $("statusReportState").textContent = "";
+    $("statusReportState").className = "";
     $("statusReportActions").hidden = true;
     $("statusReportChecklist").hidden = true;
     $("statusReportChecklist").replaceChildren();
     $("statusReportDetails").hidden = true;
     $("statusReportSections").replaceChildren();
-    $("generateStatusReportButton").disabled = true;
-    text("statusReportState", "Собираю отчёт. Проверка выбранного ключа может занять несколько секунд…");
+  }
+  function renderStatusReport(report) {
+    const checklist = $("statusReportChecklist");
+    const checks = Array.isArray(report.checks) ? report.checks : [];
+    const byState = { issue: [], unknown: [], ok: [], info: [] };
+    for (const check of checks) {
+      const state = Object.hasOwn(byState, check.state) ? check.state : "info";
+      byState[state].push(check);
+    }
+    for (const [state, label] of [["issue", "Требуют внимания"], ["unknown", "Нет данных"], ["ok", "Успешные проверки"], ["info", "Сведения"]]) {
+      const items = byState[state];
+      if (!items.length) continue;
+      const group = make("details", "status-check-group " + state);
+      group.open = state === "issue";
+      const summary = make("summary", "", label);
+      summary.append(make("span", "status-check-count", " (" + items.length + ")"));
+      group.append(summary);
+      const lists = new Map();
+      for (const check of items) {
+        const name = check.group || "Прочее";
+        if (!lists.has(name)) {
+          const list = make("dl", "status-check-list");
+          lists.set(name, list);
+          group.append(make("h2", "", name), list);
+        }
+        const row = make("div", "status-check-row");
+        row.append(make("dt", "", check.title || "Проверка"), make("dd", "", check.detail || "Нет описания"));
+        lists.get(name).append(row);
+      }
+      checklist.append(group);
+    }
+    checklist.hidden = !checks.length;
+    const sections = $("statusReportSections");
+    for (const section of Array.isArray(report.sections) ? report.sections : []) {
+      const block = make("details", "status-report-section");
+      const lines = make("pre", "", Array.isArray(section.lines) ? section.lines.join("\n") : "Нет данных");
+      lines.tabIndex = 0;
+      block.append(make("summary", "", section.title || "Раздел"), lines);
+      sections.append(block);
+    }
+    const details = $("statusReportDetails");
+    details.hidden = !sections.children.length;
+    details.open = !checks.length;
+    $("statusReportState").className = report.partial ? "partial" : "";
+    text("statusReportState", (report.partial ? "Отчёт неполный. " : "") + "Состояние на " + dateLabel(report.generated_at));
+    $("statusReportActions").hidden = false;
+  }
+  async function generateStatusReport() {
+    if (statusReportLoading) return;
+    const session = csrf;
+    resetStatusReport(true);
+    text("statusReportState", "Собираю отчёт. Проверка может занять несколько секунд…");
     try {
       const report = await api("/api/diagnostics/report");
+      if (session !== csrf) return;
       if (!Array.isArray(report.sections) || typeof report.text !== "string") throw new Error("Сервер вернул неполный отчёт");
       statusReport = report;
       renderStatusReport(report);
     } catch (error) {
+      if (session !== csrf) return;
+      $("statusReportState").className = "failed";
       text("statusReportState", "Не удалось собрать отчёт: " + error.message);
-      if (error.status !== 401) showBanner("Отчёт о состоянии", error.message, "failed");
-    } finally { statusReportLoading = false; $("generateStatusReportButton").disabled = false; }
+    } finally {
+      if (session === csrf) {
+        statusReportLoading = false;
+        $("generateStatusReportButton").disabled = false;
+      }
+    }
   }
   function downloadStatusReport(format) {
     if (!statusReport) return;
@@ -318,7 +379,8 @@
     select.checked = visiblePriorityKeys.length > 0 && visibleSelected === visiblePriorityKeys.length;
     select.indeterminate = visibleSelected > 0 && !select.checked;
     select.disabled = savingPriorities || visiblePriorityKeys.length === 0;
-    text("keySelectionCount", "Выделено " + selectedPriorityKeys.size);
+    $("keySelectionCount").hidden = $("keyBulkAssignment").hidden = !selectedPriorityKeys.size;
+    text("keySelectionCount", "Выделено: " + selectedPriorityKeys.size);
     const bulk = $("bulkKeyPriority");
     const bulkValue = priorityNumber(bulk.value);
     bulk.disabled = savingPriorities;
@@ -328,7 +390,7 @@
     const count = priorityDrafts.size;
     $("saveKeyPriorities").disabled = savingPriorities || count === 0 || invalid;
     text("saveKeyPriorities", savingPriorities ? "Сохраняю…" : count ? `Сохранить изменения (${count})` : "Сохранить изменения");
-    $("keyPriorityFeedback").textContent = invalid ? "Укажите целые значения от 0 до 100." : "";
+    $("keyPriorityFeedback").textContent = invalid || (selectedPriorityKeys.size && bulkValue == null) ? "Укажите целые значения от 0 до 100." : "";
   }
 
   function setPriorityDraft(tag, value) {
@@ -400,6 +462,10 @@
     return { form, input };
   }
 
+  const keyPageSize = 30;
+  let keyRowsLimit = keyPageSize;
+  let lastKeyQuery = "";
+
   function renderKeys(inventory) {
     const keys = inventoryKeys(inventory);
     priorityKeys = new Map(keys.filter((key) => key.Tag).map((key) => [key.Tag, key]));
@@ -414,24 +480,40 @@
     const focusedPriorityTag = document.activeElement?.dataset?.priorityTag;
     let priorityFocus = null;
     const selectionBlocked = !!current?.recovery?.pending_transaction;
-    const fromSubscription = keys.filter((key) => key.Latest).length;
     const retained = keys.filter((key) => key.Applied && !key.Latest).length;
-    const sourceNote = inventory?.FetchedAt ? `Последняя загрузка ${dateLabel(inventory.FetchedAt)}: ${fromSubscription} из подписки${retained ? ` · ${retained} вне последней загрузки` : ""}.` : "Из сохранённого состояния; свежей загрузки подписки нет.";
+    const sourceNote = inventory?.FetchedAt
+      ? `Подписка от ${dateLabel(inventory.FetchedAt)}.${retained ? ` Вне подписки: ${retained}.` : ""}`
+      : "Показаны сохранённые ключи.";
+    $("keysNote").hidden = !inventory?.Note && !keys.length;
     text("keysNote", inventory?.Note ? `${inventory.Note} ${sourceNote}` : sourceNote);
     const query = $("keySearch").value.trim().toLocaleLowerCase("ru-RU");
+    if (lastKeyQuery !== query) {
+      keyRowsLimit = keyPageSize;
+      lastKeyQuery = query;
+    }
     let visible = 0;
     for (const key of keys) {
       const name = key.Name || key.Tag || "Без имени";
       if (query && !(name + " " + key.Tag).toLocaleLowerCase("ru-RU").includes(query)) continue;
       visible++;
       if (key.Tag) visiblePriorityKeys.push(key.Tag);
+      // Bulk selection includes all matching keys, even those beyond "Show more".
+      if (visible > keyRowsLimit) continue;
       const row = make("tr");
       row.setAttribute("role", "row");
       row.className = key.Selected ? "key-row selected" : "key-row";
       const identity = make("td", "key-identity");
       const identityWrap = make("div", "key-name");
       const identityText = make("span");
-      identityText.append(make("strong", "", name + (key.Emergency ? " · Аварийная пометка" : "")), make("small", "mono", key.Tag || "—"));
+      const label = make("strong", "", name);
+      label.title = name;
+      identityText.append(label);
+      if (key.Tag && name !== key.Tag) {
+        const tag = make("small", "mono", key.Tag);
+        tag.title = key.Tag;
+        identityText.append(tag);
+      }
+      if (key.Emergency) identityText.append(make("span", "key-emergency-mark", "Аварийная пометка"));
       if (key.Tag) {
         const choose = make("input", "key-row-checkbox");
         choose.type = "checkbox";
@@ -443,15 +525,19 @@
           else selectedPriorityKeys.delete(key.Tag);
           updatePriorityToolbar();
         });
+        row.addEventListener("click", (event) => {
+          if (event.target.closest("button, input, form") || window.getSelection()?.toString()) return;
+          choose.click();
+        });
         identityWrap.append(choose);
       }
       identityWrap.append(identityText); identity.append(identityWrap);
       const state = make("td", "key-state");
-      state.append(make("span", "pill " + (key.Selected && live ? "" : key.Applied ? "muted" : "warning"), key.Selected ? (live ? "Выбран в Xray" : "Сохранённый выбор") : key.Applied ? "В рабочем списке" : "Из подписки"));
+      state.append(make("span", key.Selected && live ? "key-confirmed" : "muted", key.Selected ? (live ? "Выбран в Xray" : "Сохранённый выбор") : key.Applied ? "В рабочем списке" : "Из подписки"));
       const checked = make("td", "key-check");
       const evidence = key.URLCheck;
       if (evidence && typeof evidence.passed === "boolean") {
-        const result = make("span", "pill " + (evidence.passed ? "" : "bad"), evidence.passed ? "URL Test пройден" : "URL Test не пройден");
+        const result = make("span", evidence.passed ? "key-confirmed" : "key-failed", evidence.passed ? "URL Test пройден" : "URL Test не пройден");
         checked.append(result);
         if (evidence.time) {
           const checkedAt = make("time", "key-check-time", dateLabel(evidence.time));
@@ -459,7 +545,7 @@
           checked.append(checkedAt);
         }
       } else {
-        checked.append(make("span", "pill " + (key.Verified ? "" : key.Checked ? "bad" : "muted"), key.Verified ? "Проверен без VPN" : key.Checked ? "Не прошёл" : "Не проверен"));
+        checked.append(make("span", key.Verified ? "key-confirmed" : key.Checked ? "key-failed" : "muted", key.Verified ? "Проверен без VPN" : key.Checked ? "Не прошёл" : "Не проверен"));
       }
       const priority = make("td", "key-priority");
       if (key.Tag) {
@@ -470,23 +556,18 @@
       const actions = make("td", "actions-col");
       const group = make("div", "inline-actions");
       if (key.Applied) {
-        {
-          const test = make("button", "row-button", "URL Test");
-          test.type = "button";
-          test.addEventListener("click", () => startAction("url-test", key.Tag));
-          group.append(test);
-        }
-        if (key.Selected && current?.status?.selection_mode !== "manual") {
-          const pin = make("button", "row-button", "Закрепить");
-          pin.type = "button";
-          pin.addEventListener("click", () => startAction("pin", key.Tag));
-          group.append(pin);
-        }
+        const test = make("button", "row-button", "URL Test");
+        test.type = "button";
+        test.setAttribute("aria-label", "URL Test: " + name);
+        test.addEventListener("click", () => startAction("url-test", key.Tag));
+        group.append(test);
       }
       if ((key.Applied || key.Latest) && !key.Selected) {
         const select = make("button", "row-button select", key.Applied ? "Выбрать" : "Добавить и выбрать");
         select.type = "button";
         select.disabled = selectionBlocked;
+        select.setAttribute("aria-label", select.textContent + ": " + name);
+        select.title = "Сразу переключить новые соединения и закрепить ключ";
         select.addEventListener("click", () => startAction("select", key.Tag));
         group.append(select);
       }
@@ -497,10 +578,14 @@
     }
     body.replaceChildren(rows);
     priorityFocus?.focus({ preventScroll: true });
-    text("keyCount", query ? `Найдено ${visible} из ${keys.length}` : `Всего ключей ${keys.length}`);
+    text("keyCount", query ? `Найдено ${visible} из ${keys.length}` : `Всего: ${keys.length}`);
+    $("keyInventory").hidden = !visible && !priorityDrafts.size && !selectedPriorityKeys.size;
+    $("showMoreKeys").hidden = visible <= keyRowsLimit;
+    if (visible > keyRowsLimit) text("showMoreKeys", `Показать ещё ${Math.min(keyPageSize, visible - keyRowsLimit)}`);
     $("keyTable").hidden = visible === 0;
     $("keysEmpty").hidden = visible !== 0;
-    text("keysEmptyText", query ? "По этому запросу ключи не найдены." : "Список ключей пуст.");
+    text("keysEmptyText", query ? "По этому запросу ключи не найдены." : "После синхронизации здесь появятся ключи из подписки.");
+    $("keySyncLink").hidden = !!query;
     $("clearKeySearch").hidden = !query;
     updatePriorityToolbar();
   }
@@ -522,75 +607,124 @@
     const rows = $("siteRows");
     if (rows.children.length >= 12) return;
     const row = make("div", "site-row");
-    const index = make("span", "site-index", String(rows.children.length + 1).padStart(2, "0"));
     const prefix = make("span", "site-prefix mono", "https://");
     const input = make("input", "site-input");
     input.type = "text";
+    input.inputMode = "url";
+    input.autocapitalize = "none";
     input.value = siteName(value);
     input.placeholder = "example.com";
+    input.title = "Публичный HTTPS-домен без пути и параметров";
     input.autocomplete = "off";
     input.spellcheck = false;
-    input.setAttribute("aria-label", "Домен сайта " + (rows.children.length + 1));
-    input.addEventListener("input", () => { sitesDirty = true; });
-    const remove = make("button", "site-remove");
+    input.addEventListener("input", () => { sitesDirty = true; updateSiteControls(); });
+    const remove = make("button", "site-remove icon-button");
     remove.append(uiIcon("close"));
     remove.type = "button";
-    remove.setAttribute("aria-label", "Удалить сайт");
-    remove.addEventListener("click", () => { row.remove(); sitesDirty = true; updateSiteCount(); });
-    row.append(index, prefix, input, remove);
+    remove.addEventListener("click", () => {
+      const index = [...rows.children].indexOf(row);
+      row.remove();
+      sitesDirty = true;
+      updateSiteControls();
+      const next = rows.children[index] || rows.children[index - 1];
+      (next ? next.querySelector(".site-input") : $("addSiteButton")).focus();
+    });
+    row.append(prefix, input, remove);
     rows.append(row);
-    updateSiteCount();
-    if (!value) input.focus();
+    if (!value) {
+      sitesDirty = true;
+      updateSiteControls();
+      input.focus();
+    }
   }
-  function updateSiteCount() {
+  function updateSiteControls() {
     const rows = [...$("siteRows").children];
-    rows.forEach((row, i) => { row.querySelector(".site-index").textContent = String(i + 1).padStart(2, "0"); });
-    text("siteCount", rows.length + " / 12");
+    rows.forEach((row, i) => {
+      const input = row.querySelector(".site-input");
+      const remove = row.querySelector(".site-remove");
+      input.setAttribute("aria-label", "Домен сайта " + (i + 1));
+      remove.title = "Удалить сайт " + (input.value.trim() || i + 1);
+      remove.setAttribute("aria-label", remove.title);
+    });
+    text("siteCount", rows.length + " из 12");
+    $("addSiteButton").disabled = rows.length >= 12;
+    $("saveSitesButton").disabled = !sitesDirty || !rows.length || savingSites;
+    $("siteDraftHint").hidden = !sitesDirty && rows.length > 0;
+    text("siteDraftHint", rows.length ? "До сохранения проверяется прежний список." : "Добавьте хотя бы один публичный HTTPS-домен.");
   }
   function renderSites(sites) {
+    if (sitesDirty) return;
     const rows = $("siteRows");
     const inputs = [...rows.querySelectorAll(".site-input")];
-    if (sitesDirty || (sites.length === inputs.length && sites.every((site, index) => siteName(site) === inputs[index].value))) return;
-    rows.replaceChildren();
-    for (const site of sites) addSiteRow(site);
+    if (sites.length !== inputs.length || sites.some((site, index) => siteName(site) !== inputs[index].value)) {
+      rows.replaceChildren();
+      for (const site of sites) addSiteRow(site);
+    }
+    updateSiteControls();
   }
   async function saveSites() {
-    const sites = [...$("siteRows").querySelectorAll(".site-input")].map((el) => el.value.trim());
-    if (sites.some((s) => !s)) { showBanner("Список сайтов", "Заполните каждый домен или удалите пустую строку.", "failed"); return; }
+    if (savingSites) return;
+    const inputs = [...$("siteRows").querySelectorAll(".site-input")];
+    const empty = inputs.find((input) => !input.value.trim());
+    if (empty) {
+      showBanner("Список сайтов", "Укажите домен или удалите пустую строку.", "failed");
+      empty.focus();
+      return;
+    }
+    const sites = inputs.map((input) => input.value.trim());
+    savingSites = true;
+    updateSiteControls();
     try {
       const saved = await api("/api/sites", { method: "PUT", body: JSON.stringify({ sites }) });
-      sitesDirty = false;
+      const draft = [...$("siteRows").querySelectorAll(".site-input")];
+      sitesDirty = draft.length !== sites.length || draft.some((el, i) => el.value.trim() !== sites[i]);
       renderSites(saved.sites || []);
       showBanner("Список сохранён", "Новые проверки будут использовать обновлённые сайты.", "succeeded");
       await refresh();
     } catch (error) { showBanner("Не удалось сохранить", error.message, "failed"); }
+    finally { savingSites = false; updateSiteControls(); }
   }
 
   function renderResults(report, running = false) {
     const list = $("resultList");
+    const summary = $("resultSummary");
+    const download = $("downloadReportButton");
+    const available = Array.isArray(report?.results) && report.results.length > 0;
+    $("resultBadge").hidden = !available;
+    $("resultTime").hidden = !available || !report.time;
+    $("resultKey").hidden = !available || !report.tag;
+    download.hidden = download.disabled = !available || running;
     list.replaceChildren();
-    if (!report || !Array.isArray(report.results) || !report.results.length) {
-      list.append(make("div", "result-placeholder", "Запустите URL Test, чтобы увидеть результат по каждому сайту."));
-      text("resultTime", "Результата ещё нет");
-      text("resultSummary", "Запустите проверку, чтобы увидеть доступность каждого сайта.");
-      badge($("resultBadge"), "—", "neutral");
-      $("downloadReportButton").disabled = true;
+    if (!available) {
+      lastReport = null;
+      summary.textContent = "После проверки здесь появится время HTTPS-ответа или причина ошибки для каждого сайта. Запросы идут с роутера.";
       return;
     }
+    text("resultKey", report.tag);
     text("resultTime", dateLabel(report.time));
     const completed = (report.progress_known || running) ? report.results.filter((item) => item.completed).length : report.results.length;
     const opened = report.results.filter((item) => item.ok).length;
-    const route = report.mode === "main_xray" ? " · основной Xray" : report.mode === "isolated" ? " · отдельный Xray" : "";
-    text("resultSummary", "Проверено " + completed + " из " + report.results.length + " · HTTPS-ответ " + opened + " · ошибка проверки " + (completed - opened) + route + " · маршрут устройств в сети не проверен");
+    const route = report.mode === "main_xray" ? " через основной Xray" : report.mode === "isolated" ? " через отдельный Xray" : "";
+    const scope = make("p", "result-scope", "Запросы идут с роутера" + route + ", маршрут устройств в сети не проверен.");
+    scope.title = "Проверка не подтверждает работу DNS на устройствах и перехват трафика XKeen.";
+    summary.replaceChildren(
+      make("span", "", "Проверено " + completed + " из " + report.results.length),
+      make("span", "", "HTTPS-ответов: " + opened),
+      make("span", "", "Ошибок: " + (completed - opened)),
+      scope
+    );
     badge($("resultBadge"), running ? "Идёт проверка" : completed < report.results.length ? "Прервано" : report.passed ? "Все проверки прошли" : "Есть ошибки", running || completed < report.results.length ? "neutral" : report.passed ? "good" : "bad");
     if (!running) lastReport = report;
-    $("downloadReportButton").disabled = running || !lastReport;
     for (const item of report.results) {
-      const row = make("div", "result-row" + (item.ok ? " ok" : ""));
-      row.append(make("span", "result-dot"), make("span", "result-site", siteName(item.site)));
       const pending = (running || report.progress_known) && !item.completed;
-      const detail = pending ? running ? "Ожидает проверки" : "Не проверено" : item.ok ? "HTTPS-ответ · " + Math.round(item.latency_ms || 0) + " мс" : "Проверка не прошла · " + (item.reason || (item.status ? "HTTP " + item.status : "Ошибка")) + (item.reason && item.status ? " · HTTP " + item.status : "");
-      row.append(make("span", "result-detail", detail));
+      const row = make("div", "result-row " + (pending ? "pending" : item.ok ? "ok" : "failed"));
+      const site = make("span", "result-site", siteName(item.site));
+      site.title = site.textContent;
+      const status = item.status ? "HTTP " + item.status : "";
+      const detail = pending ? running ? "Ожидает проверки" : "Не проверено"
+        : item.ok ? (item.latency_ms == null ? "Получен ответ" : Math.round(item.latency_ms) + " мс")
+        : [status, item.reason].filter(Boolean).join(": ") || "Ошибка проверки";
+      row.append(site, make("span", "result-detail", detail));
       list.append(row);
     }
   }
@@ -618,13 +752,17 @@
     if (!savingURLMonitor) {
       for (const id of ["urlMonitorEnabled", "pinnedURLMonitor"]) $(id).checked = monitor.enabled === true;
     }
-    const progress = monitor.total_keys ? ` · ключей ${monitor.checked_keys || 0}/${monitor.total_keys}` : "";
-    const last = monitor.checked_at && !String(monitor.checked_at).startsWith("0001-") ? " · " + dateLabel(monitor.checked_at) : "";
-    text("urlMonitorState", (monitor.message || "Ожидание фоновой проверки") + (monitor.site ? " · " + siteName(monitor.site) : "") + progress + last);
+    const state = $("urlMonitorState");
+    state.hidden = !monitor.enabled;
+    state.replaceChildren(make("p", "", monitor.message || "Ожидание фоновой проверки"));
+    if (monitor.site) state.append(make("span", "", [monitor.site, monitor.confirmation_site].filter(Boolean).map(siteName).join(", ")));
+    if (monitor.total_keys > 1) state.append(make("span", "", `Ключей проверено: ${monitor.checked_keys || 0}/${monitor.total_keys}`));
+    if (monitor.checked_at && !String(monitor.checked_at).startsWith("0001-")) state.append(make("span", "", dateLabel(monitor.checked_at)));
+    $("urlMonitorDetails").hidden = !monitor.enabled || !monitor.results?.length;
     const monitorResults = document.createDocumentFragment();
     for (const result of monitor.results || []) {
-      const row = make("div", "result-item monitor-result");
-      row.append(uiIcon(result.ok ? "check" : "close"), make("span", "", (result.ok ? "Успешно: " : "Сбой: ") + (result.name || result.tag)));
+      const row = make("div", "monitor-result" + (result.ok ? " ok" : ""));
+      row.append(make("span", "", result.ok ? "Успешно: " : "Сбой: "), make("span", "", result.name || result.tag));
       monitorResults.append(row);
     }
     $("urlMonitorResults").replaceChildren(monitorResults);
@@ -637,52 +775,83 @@
     const system = data.system || {};
     const processRunning = system.xray_running;
     text("versionLabel", "v" + (data.version || "—"));
-    const xrayLabel = processRunning === false ? "процесс не найден" : online ? processRunning === true ? "API доступен" : "API доступен; процесс не подтверждён" : processRunning === true ? "процесс запущен" : !checked ? "проверяю" : "ошибка проверки API";
+    const xrayLabel = processRunning === false ? "процесс не найден" : online ? processRunning === true ? "API доступен" : "API доступен, процесс не подтверждён" : processRunning === true ? "процесс запущен" : !checked ? "проверяю" : "ошибка проверки API";
     text("topStatus", "Xray: " + xrayLabel);
     $("topStatus").className = "top-status" + (online && processRunning === true ? " online" : checked && processRunning === false ? " offline" : "");
-    badge($("connectionBadge"), online ? processRunning === true ? "API доступен" : "API доступен · процесс не подтверждён" : !checked ? "Проверяю" : "Управление недоступно", online && processRunning === true ? "good" : "neutral");
     if (data.system) renderSystem(system);
     const pinMismatch = online && status.adopted && (status.selected_present === false || status.balancer_pin_matches === false);
     const lanMissing = currentLAN?.tcp?.known === true && currentLAN?.tcp?.present === false && currentLAN?.udp?.known === true && currentLAN?.udp?.present === false;
-    const diagnosis = !checked ? "Проверяю процесс Xray и API." : processRunning === false ? "Xray не запущен. Выбранный ключ сохранён в файле, но сейчас не обслуживает трафик. Проверьте запуск XKeen и ошибки Xray." : processRunning !== true ? "Основной процесс Xray не удалось подтвердить. Даже если API отвечает, состояние ключа и маршрута пока неизвестно." : lanMissing ? "Перехват трафика LAN отсутствует: правила XKeen не направляют соединения устройств в Xray. Откройте «Система» и восстановите правила XKeen. Проверки ключей и DNS эту проблему не исправят." : !online ? "Xray запущен, но API управления недоступен. Проверка ключа через HotWatcher невозможна; проверьте конфигурацию API." : pinMismatch ? "Xray запущен, но сохранённый ключ сейчас не закреплён в балансировщике. Выполните «Согласовать Xray» и проверьте отдельные HTTPS-адреса." : "Xray и API управления доступны. URL Test проверяет только отдельные HTTPS-адреса; работу приложений он не подтверждает.";
+    const diagnosis = !checked ? "Проверяю процесс Xray и API…"
+      : processRunning === false ? "Xray не запущен. Сохранённый ключ не обслуживает трафик. Проверьте запуск XKeen и журнал ошибок Xray."
+      : processRunning !== true ? "Запуск Xray не удалось подтвердить. Состояние ключа и маршрута неизвестно."
+      : lanMissing ? "Перехват трафика LAN отсутствует. Восстановите правила XKeen, чтобы направить соединения устройств в Xray."
+      : !online ? "Xray запущен, но API управления недоступен. Проверьте настройки API."
+      : pinMismatch ? "Сохранённый ключ не закреплён в балансировщике. В разделе «Обслуживание ключей» нажмите «Согласовать Xray», затем запустите URL Test."
+      : "";
+    $("systemDiagnosis").hidden = !diagnosis;
     text("systemDiagnosis", diagnosis);
-    $("systemDiagnosis").className = "system-diagnosis" + (checked && (processRunning === false || lanMissing || !online || pinMismatch) ? " failed" : checked && online && processRunning === true ? " ready" : "");
-    text("selectedName", selected?.Name || (status.adopted ? "Ключ не найден" : "Не подключено"));
-    text("selectedTag", selected?.Tag || status.selected || "—");
+    $("systemDiagnosis").className = "system-diagnosis" + (checked && (processRunning === false || lanMissing || !online || pinMismatch) ? " failed" : "");
+    const tag = selected?.Tag || status.selected;
+    const hasKey = !!(selected || tag);
+    const live = online && processRunning === true && status.selected_present === true && status.balancer_pin_matches === true;
+    text("selectedName", selected?.Name || tag || (status.adopted === false ? "Ключ не выбран" : "Нет данных о ключе"));
+    text("selectedTag", tag);
+    $("selectedTag").hidden = !tag || !selected?.Name || tag === selected.Name;
+    badge($("connectionBadge"), live ? "Выбран в Xray" : "Сохранённый выбор", live ? "good" : "neutral");
+    $("connectionBadge").hidden = !hasKey;
     $("selectedOrigin").hidden = !selected?.Emergency;
-    text("apiMetric", online ? "Доступен" : checked ? "Ошибка проверки" : "Проверяю");
-    text("apiDetail", online ? "HandlerService и RoutingService доступны. Работа приложений этим не подтверждена." : !checked ? "Идёт фоновая проверка API" : processRunning === true ? "Процесс Xray запущен, но API управления недоступен. Это не означает обрыв VPN." : "Проверьте локальный API и службы HandlerService / RoutingService. Состояние трафика не проверено.");
+    let warning = "";
+    if (status.adopted === false) warning = "Перейти к первому подключению";
+    else if (processRunning === false) warning = "Xray остановлен. Проверить запуск XKeen";
+    else if (checked && !online) warning = processRunning === true
+      ? "API управления недоступен. Это не означает обрыв VPN."
+      : "Не удалось проверить подключение через API Xray.";
+    else if (lanMissing) warning = "Нет перехвата трафика LAN. Проверить правила XKeen";
+    else if (pinMismatch) warning = "Ключ не закреплён в Xray. Перейти к согласованию";
+    $("apiDetail").onclick = status.adopted === false || (pinMismatch && !lanMissing && processRunning !== false)
+      ? () => { $("keyMaintenance").open = true; }
+      : null;
+    $("apiDetail").textContent = warning;
+    $("apiDetail").hidden = !warning;
+    $("checkButton").disabled = !hasKey;
+    $("checkEffect").textContent = hasKey && status.selection_mode !== "manual" ? "При сбое автовыбор может сменить ключ." : "";
     text("keyMetric", String(status.active_nodes ?? list.filter((item) => item.Applied).length));
-    text("testMetric", String((data.sites || []).length));
-    text("testDetail", "Обязательных сайтов");
+    const siteCount = (data.sites || []).length;
+    const siteForm = siteCount === 1 ? "сайт" : siteCount >= 2 && siteCount <= 4 ? "сайта" : "сайтов";
+    text("testMetric", siteCount + " " + siteForm);
     text("syncMetric", timeAgo(keys.LastCheckAgo));
     renderSubscriptionSchedule(data.subscription_schedule, status.hold, keys.LastCheckSuccess);
-    text("configState", status.disk_matches_state === true ? "Согласована" : status.adopted ? "Нужна проверка" : "Не настроена");
-    text("configDetail", status.disk_matches_state === true ? "Файл ключей совпадает с сохранённым состоянием" : "Откройте hotwatcher status в терминале");
+    text("configState", status.disk_matches_state === true ? "Согласован" : status.adopted ? "Нужна проверка" : "Не настроен");
+    $("configDetail").hidden = status.disk_matches_state === true;
     const recovery = data.recovery || {};
     const hardSyncRunning = !!recovery.lock?.busy && recovery.lock.operation === "hard-sync";
     const interrupted = !!recovery.pending_transaction || !!recovery.hard_sync;
-    text("recoveryState", hardSyncRunning ? "Прямая синхронизация" : interrupted ? "Ожидает восстановления" : "В норме");
+    $("recoveryRow").hidden = !interrupted && !hardSyncRunning;
+    text("recoveryState", hardSyncRunning ? "Прямая синхронизация" : "Операция прервана");
     text("recoveryDetail", hardSyncRunning ? "Дождитесь завершения синхронизации." : recovery.pending_transaction ?
-      "Завершите или откатите применение ключей." : recovery.hard_sync ?
-      "Проверка закроет журнал после подтверждения Xray и правил LAN. При необходимости она запустит XKeen." : "Незавершённых операций нет.");
+      "Завершите или откатите применение ключей." :
+      "Проверка закроет журнал после подтверждения Xray и правил LAN. При необходимости она запустит XKeen.");
     $("recoveryActions").hidden = !interrupted || hardSyncRunning;
+    $("holdOnButton").hidden = !!status.hold;
+    $("holdOffButton").hidden = !status.hold;
     $("holdOnButton").disabled = !!status.hold;
     $("holdOffButton").disabled = !status.hold;
+    $("adoptButton").hidden = !!status.adopted;
     $("adoptButton").disabled = !!status.adopted;
     $("recoverButton").disabled = !interrupted || hardSyncRunning;
     $("abortButton").hidden = !recovery.pending_transaction;
     $("abortButton").disabled = !recovery.pending_transaction || hardSyncRunning;
     const manual = status.selection_mode === "manual";
     text("modeTitle", manual ? "Закреплён вручную" : status.balancer_pin_matches === true && selected ? "Закреплён автоматически" : "Автовыбор включён");
-    text("modeSelectedKey", selected?.Name || "");
+    text("modeSelectedKey", selected?.Name || selected?.Tag || "");
     $("modeSelectedKey").hidden = !selected;
-    text("modeDescription", monitor.enabled ? "Синхронизация сохраняет текущий ключ, пока он есть в списке. URL Test может заменить его, если два сайта недоступны и оба отвечают через проверенную замену." : manual ? "Ручное закрепление сохраняет текущий ключ. Фоновый URL Test выключен." : "Автовыбор может сохранить прежний выбор после проверки соединения. Фоновый URL Test выключен.");
+    text("modeDescription", monitor.enabled ? "Если два сайта не отвечают, URL Test может заменить даже закреплённый ключ." : manual ? "При синхронизации ключ останется закреплённым." : "После проверки соединения Hot Watcher может сохранить прежний выбор.");
+    $("pinSelectedButton").hidden = !selected || manual;
     $("pinSelectedButton").disabled = !selected || manual;
     text("autoButton", manual ? "Включить автовыбор" : "Повторить выбор");
     $("autoButton").disabled = !status.adopted;
     const emergency = list.find((key) => key.Emergency);
-    text("emergencyCurrent", emergency ? "Сохранён: " + (emergency.Name || emergency.Tag) + (emergency.Selected ? " · сейчас выбран" : " · сейчас не выбран") : "Аварийной пометки нет");
+    text("emergencyCurrent", emergency ? "Аварийный ключ: " + (emergency.Name || emergency.Tag) + (emergency.Selected ? " (сейчас выбран)" : " (сейчас не выбран)") : "Добавить аварийный ключ");
     const forget = $("forgetEmergencyButton");
     forget.hidden = !emergency;
     forget.disabled = !!recovery.pending_transaction || !!(emergency?.Selected && !emergency.Latest);
@@ -717,7 +886,7 @@
     if (status.api_error) warnings.push("HandlerService: " + status.api_error);
     if (status.balancer_api_error) warnings.push("RoutingService: " + status.balancer_api_error);
     $("warningList").hidden = warnings.length === 0;
-    text("warningList", warnings.join(" · "));
+    $("warningList").replaceChildren(...warnings.map(warning => make("li", "", warning)));
   }
 
   async function refresh(force = false) {
@@ -778,36 +947,46 @@
     currentLAN = lan;
     const previous = previousLAN && previousLAN.checked_at !== lan.checked_at ? previousLAN : null;
     const reasons = { xray_inbound_unknown: "Не найден подходящий вход Xray в 03_inbounds.json", iptables_save_unavailable: "iptables-save недоступен", rules_unavailable: "Не удалось прочитать правила", xkeen_chain_missing: "Цепочка xkeen не найдена в проверенном наборе правил", prerouting_jump_missing: "Нет перехода из PREROUTING", redirect_target_missing: "Нет перенаправления на порт Xray", route_disconnected: "Правило не связано с входом LAN" };
-    text("lanChecked", "Правила проверены: " + dateLabel(lan.checked_at) + ". Счётчики суммарные для всей сети.");
+    text("lanChecked", "Проверено " + dateLabel(lan.checked_at) + ". Счётчики показывают пакеты всей сети.");
     for (const [name, key] of [["TCP", "tcp"], ["UDP", "udp"], ["IPv6TCP", "tcp_ipv6"], ["IPv6UDP", "udp_ipv6"]]) {
       const path = lan[key] || {};
       const before = previous?.[key];
-      text("lan" + name + "State", !path.known ? "Проверка недоступна" : path.present ? "Правило найдено" : "Правило отсутствует");
+      const status = $("lan" + name + "State");
+      status.textContent = !path.known ? "Проверка недоступна" : path.present ? "Правило найдено" : "Правило отсутствует";
+      status.classList.toggle("rule-missing", path.known === true && path.present === false);
       let detail = path.missing ? reasons[path.missing] || "Правило не подтверждено" : "Порт Xray: " + (path.expected_port || "?");
       if (path.known) {
-        detail += ". Пакеты: вход " + (path.ingress_packets ?? 0) + ", в Xray " + (path.redirected_packets ?? 0);
-        if (before && before.known && Number(path.redirected_packets) >= Number(before.redirected_packets)) detail += "; с прошлого снимка +" + (Number(path.redirected_packets) - Number(before.redirected_packets));
+        detail += ". Вход: " + (path.ingress_packets ?? 0) + ", в Xray: " + (path.redirected_packets ?? 0);
+        if (before && before.known && Number(path.redirected_packets) >= Number(before.redirected_packets)) detail += ", с прошлого снимка +" + (Number(path.redirected_packets) - Number(before.redirected_packets));
       }
       text("lan" + name + "Detail", detail);
     }
     if (!previousLAN || previousLAN.checked_at !== lan.checked_at) previousLAN = lan;
-    $("repairLANButton").disabled = !["tcp", "udp", "tcp_ipv6", "udp_ipv6"].some(key => lan[key]?.known === true && lan[key]?.present === false) || current?.system?.xray_running !== true;
+    const missing = key => lan[key]?.known === true && lan[key]?.present === false;
+    const missingIPv6 = missing("tcp_ipv6") || missing("udp_ipv6");
+    const needsRepair = missing("tcp") || missing("udp") || missingIPv6;
+    $("lanIPv6Warning").hidden = !missingIPv6;
+    $("lanRepair").hidden = !needsRepair;
+    $("repairLANButton").disabled = !needsRepair || current?.system?.xray_running !== true;
+    text("lanRepairRisk", current?.system?.xray_running === true
+      ? "Восстановление может ненадолго прервать соединения. Если Xray остановится, XKeen может запустить его снова."
+      : "Восстановление правил доступно только при работающем Xray.");
   }
   function renderSystem(state) {
     const checked = !!state.checked_at && !state.checked_at.startsWith("0001");
     const lan = state.lan_interception || currentLAN;
     const lanMissing = lan?.tcp?.known === true && lan?.tcp?.present === false && lan?.udp?.known === true && lan?.udp?.present === false;
-    const label = !checked ? "Проверяю" : !state.installed ? "Не найден" : lanMissing ? "Нет перехвата LAN" : state.command_ok ? "Статус получен" : "Установлен, ошибка команды статуса";
-    text("xkeenState", state.xray_running === false ? "Xray остановлен" : label);
+    const label = !checked ? "Проверяю" : !state.installed ? "XKeen не найден" : state.command_ok ? "Статус получен" : "Ошибка команды";
+    text("xkeenState", label);
     text("xkeenTopStatus", "XKeen: " + (!checked ? "проверяю" : !state.installed ? "не найден" : state.xray_running === false ? "Xray остановлен" : lanMissing ? "нет перехвата LAN" : state.command_ok ? "команда доступна" : "ошибка статуса"));
-    $("xkeenTopStatus").className = "top-status" + (checked && (state.xray_running === false || !state.installed || lanMissing) ? " offline" : "");
+    $("xkeenTopStatus").className = "top-status" + (checked && (state.xray_running === false || !state.installed || lanMissing) ? " offline" : checked && state.command_ok ? " online" : "");
     text("xkeenChecked", checked ? "Проверено: " + dateLabel(state.checked_at) : "Проверка ещё не завершена");
     text("xkeenStatusText", (state.status || []).join("\n") || "Статус пока недоступен");
     text("xkeenLogText", (state.detached_log || []).join("\n") || "Фоновых команд start/stop нет.");
     const logSettingsUnknown = state.xray_log_config_known === false;
     const errorPathUnknown = logSettingsUnknown || state.xray_error_path_known === false;
     const accessPathUnknown = logSettingsUnknown || state.xray_access_path_known === false;
-    text("xrayLogDetail", (errorPathUnknown ? "Путь не определён" : state.xray_error_path || "Файл отключён") + (state.xray_log_level ? " · уровень " + state.xray_log_level : " · уровень неизвестен"));
+    text("xrayLogDetail", (errorPathUnknown ? "Путь не определён" : state.xray_error_path || "Файл отключён") + (state.xray_log_level ? ", уровень " + state.xray_log_level : ", уровень неизвестен"));
     text("xrayLogText", (state.xray_error_log || []).join("\n") || (logSettingsUnknown ? "Не удалось прочитать настройки журнала Xray." : errorPathUnknown ? "Путь журнала ошибок в конфигурации Xray не распознан." : state.xray_log_level === "none" ? "Журнал ошибок отключён в конфигурации Xray: loglevel = none." : !state.xray_error_path ? "Запись в файл отключена в конфигурации Xray." : "Журнал ошибок пуст или не создан. Это не подтверждает исправность Xray."));
     text("xrayAccessLogDetail", accessPathUnknown ? "Путь не определён" : state.xray_access_path || "Файл отключён");
     text("xrayAccessLogText", (state.xray_access_log || []).join("\n") || (logSettingsUnknown ? "Не удалось прочитать настройки журнала Xray." : accessPathUnknown ? "Путь журнала доступа в конфигурации Xray не распознан." : !state.xray_access_path ? "Журнал доступа отключён в конфигурации Xray." : "Журнал доступа пуст или не создан."));
@@ -822,27 +1001,81 @@
     } catch (error) { showBanner("Статус XKeen", error.message, "failed"); }
     finally { systemRefreshing = false; }
   }
+  function dnsAddress(url) {
+    return (url || "").replace(/^https:\/\//, "").replace(/\/dns-query$/, "");
+  }
+
+  // Both input methods use the same text, including comments and custom ordering.
+  function renderDNSChoices() {
+    const field = $("dnsCatalogText");
+    const active = new Set(field.value.split(/\r?\n/).map(line => line.trim()));
+    const choices = document.createDocumentFragment();
+    for (const provider of dnsCatalog) {
+      if (provider.eligible !== true) continue;
+      const label = make("label", "dns-choice");
+      const input = make("input");
+      input.type = "checkbox";
+      input.checked = active.has(provider.url);
+      input.addEventListener("change", () => {
+        let found = false;
+        const lines = field.value.split(/\r?\n/).map(line => {
+          const address = line.trim().replace(/^#\s*/, "");
+          if (address !== provider.url) return line;
+          const enabled = input.checked && !found;
+          found = true;
+          return enabled ? address : "# " + address;
+        });
+        if (!found && input.checked) lines.unshift(provider.url);
+        field.value = lines.join("\n");
+        dnsCatalogDirty = true;
+      });
+      label.append(input, make("span", "", provider.name), make("span", "mono", dnsAddress(provider.url)));
+      choices.append(label);
+    }
+    $("dnsChoices").replaceChildren(choices);
+  }
+
   function renderDNS(state) {
     text("dnsConfigFile", state.generated_config_file || state.config_file || "DNS-фрагмент не найден");
     badge($("dnsBadge"), state.managed ? "DNS auto подготовлен" : "Ручная конфигурация", state.managed ? "good" : "neutral");
-    text("dnsServers", "Серверы: " + (state.servers?.length ? state.servers.join(", ") : "не указаны"));
-    text("dnsAppliedProviders", "Выбраны проверкой: " + (state.applied_provider_ids?.length ? state.applied_provider_ids.join(", ") : "—"));
-    text("dnsParallel", "Параллельные запросы: " + (state.parallel_queries ? "включены" : "выключены"));
-    text("dnsNote", state.note || (state.runtime_activation_unverified ? "Неизвестно, загрузил ли работающий Xray изменения. Требуется ручной перезапуск." : "Показано состояние файла Xray."));
+    text("dnsServers", state.servers?.length ? state.servers.join("\n") : "Не указаны");
+    $("dnsApplied").hidden = !state.applied_provider_ids?.length;
+    text("dnsAppliedProviders", state.applied_provider_ids?.join(", "));
+    text("dnsParallel", state.parallel_queries ? "Включены" : "Выключены");
+    $("dnsNote").hidden = !state.note && !state.runtime_activation_unverified;
+    text("dnsNote", state.note || "Загрузка файла в Xray не подтверждена. Для применения изменений нужен ручной перезапуск.");
+
     dnsCatalog = state.providers || [];
-    const catalogLines = ["# Удалите # только у поддерживаемых адресов; неизвестные и несовместимые адреса отклоняются."];
-    let lastName = "";
-    for (const provider of dnsCatalog) {
-      if (provider.name !== lastName) { catalogLines.push("", "# " + provider.name); lastName = provider.name; }
-      const selected = provider.selected === true || (provider.selected == null && state.selected_provider_ids?.includes(provider.id));
-      catalogLines.push((provider.eligible === true && selected ? "" : "# ") + provider.url);
+    const hasChoices = dnsCatalog.some(provider => provider.eligible === true);
+    if (!dnsCatalogDirty) {
+      const lines = [];
+      let name = "";
+      let supported = true;
+      for (const provider of dnsCatalog) {
+        const eligible = provider.eligible === true;
+        if (supported !== eligible) {
+          supported = eligible;
+          lines.push("", supported ? "# Поддерживаемые адреса DoH" : "# Только для справки. Эти адреса нельзя включить.");
+          name = "";
+        }
+        if (provider.name !== name) lines.push("# " + provider.name);
+        name = provider.name;
+        const selected = provider.selected ?? state.selected_provider_ids?.includes(provider.id);
+        lines.push((eligible && selected ? "" : "# ") + provider.url);
+      }
+      $("dnsCatalogText").value = lines.join("\n");
+      $("dnsAutoSelect").checked = state.auto_selection_enabled !== false;
     }
-    if (!dnsCatalogDirty) $("dnsCatalogText").value = catalogLines.join("\n");
-    const eligible = dnsCatalog.filter(provider => provider.eligible === true).length;
-    text("dnsCatalogInfo", `${dnsCatalog.length} адресов в каталоге, ${eligible} поддерживаемых IP DoH. Редактирование выбора сохраняется после проверки; неизвестные строки и несовместимые протоколы отклоняются.`);
-    $("dnsAutoSelect").checked = state.auto_selection_enabled !== false;
-    $("dnsOnButton").disabled = false;
-    text("dnsOnButton", state.managed ? "Перепроверить и обновить DNS auto" : "Проверить и включить DNS auto");
+    renderDNSChoices();
+    text("dnsCatalogInfo", hasChoices
+      ? "При проверке роутер сохраняет выбор и отправляет запросы напрямую, без VLESS."
+      : "В каталоге нет поддерживаемых адресов DoH.");
+    $("dnsAutoSelect").disabled = !hasChoices;
+    $("dnsCatalogText").disabled = !dnsCatalog.length;
+    $("dnsOnButton").disabled = !hasChoices;
+    $("dnsTestButton").disabled = !hasChoices;
+    text("dnsOnButton", state.managed ? "Проверить и обновить DNS auto" : "Проверить и включить DNS auto");
+    $("dnsOffButton").hidden = !state.managed;
     $("dnsOffButton").disabled = !state.managed;
   }
   function selectedDNSProviders() {
@@ -866,7 +1099,12 @@
   function startDNSAction(action) {
     let providers;
     try { providers = selectedDNSProviders(); }
-    catch (error) { showBanner("Список DNS", error.message, "failed"); return; }
+    catch (error) {
+      $("dnsEditor").open = true;
+      $("dnsCatalogText").focus();
+      showBanner("Список DNS", error.message, "failed");
+      return;
+    }
     if (!providers.length) { showBanner("Провайдеры DNS", "Выберите хотя бы один DNS-сервер.", "failed"); return; }
     if (action === "dns-on" && providers.length < 2) { showBanner("Провайдеры DNS", "Для DNS auto выберите хотя бы два сервера. Оба должны ответить при проверке.", "failed"); return; }
     startAction(action, "", { providers, auto_select: !!$("dnsAutoSelect").checked });
@@ -875,29 +1113,71 @@
     if (dnsRefreshing) return;
     dnsRefreshing = true;
     try { renderDNS(await api("/api/dns")); }
-    catch (error) { showBanner("Состояние DNS", error.message, "failed"); }
+    catch (error) {
+      if (!dnsCatalog.length) {
+        text("dnsCatalogInfo", "Не удалось загрузить каталог. Обновите статус.");
+        badge($("dnsBadge"), "Нет данных", "neutral");
+      }
+      showBanner("Состояние DNS", error.message, "failed");
+    }
     finally { dnsRefreshing = false; }
   }
+  function renderDNSResult(job) {
+    const box = $("dnsResult");
+    box.hidden = true;
+    box.replaceChildren();
+    const result = job.result;
+    if (!result) return;
+    if (job.action === "dns-verify") {
+      box.append(make("h2", "", "Проверка файла и API"));
+      if (result.config_file) box.append(make("p", "mono", result.config_file));
+      if (typeof result.production_api_reachable === "boolean") {
+        box.append(make("p", "", "API Xray: " + (result.production_api_reachable ? "доступен" : "недоступен")));
+      }
+      const route = probe => probe?.success ? "DNS ответил" : probe?.reason || "не проверен";
+      box.append(make("p", "", "Прямой маршрут: " + route(result.direct)),
+        make("p", "", "Выбранный VLESS: " + route(result.selected_vless)));
+      if (result.scope) box.append(make("p", "detail-text", result.scope));
+    } else {
+      const probes = Array.isArray(result) ? result : result.probes || [];
+      if (!probes.length && !result.config_file) return;
+      box.append(make("h2", "", "Проверка DoH"));
+      if (job.action === "dns-on" && job.state !== "failed") {
+        if (result.config_file) box.append(make("p", "", "Записан файл: " + result.config_file));
+        if (result.selected_providers?.length) box.append(make("p", "", "Выбраны: " + result.selected_providers.join(", ")));
+      }
+      for (const probe of probes) {
+        const row = make("div", "dns-probe");
+        const name = make("div", "dns-probe-name");
+        name.append(make("strong", "", probe.name));
+        if (probe.url) name.append(make("span", "mono", dnsAddress(probe.url)));
+        row.append(name, make("span", probe.success ? "good" : "bad", probe.success ? "Доступен" : "Ошибка"),
+          make("span", "", probe.median_ms == null ? "—" : Math.round(probe.median_ms) + " мс"),
+          make("span", "muted", probe.responses + "/3 ответов"));
+        if (probe.note) row.append(make("span", "dns-probe-note", probe.note));
+        box.append(row);
+      }
+    }
+    box.hidden = false;
+  }
+
   function renderJobResult(job) {
+    if (job.action?.startsWith("dns-")) {
+      renderDNSResult(job);
+      return;
+    }
     const result = job.result;
     if (!result) return;
     let lines = [];
-    if (job.action === "dns-test" || job.action === "dns-on") {
-      const probes = Array.isArray(result) ? result : result.probes || [];
-      lines = probes.map(p => `${p.name}: ${p.success ? "доступен" : "ошибка"}${p.median_ms != null ? ` · ${Math.round(p.median_ms)} мс` : ""} · ${p.responses}/3 ответов${p.note ? ` · ${p.note}` : ""}`);
-      if (job.action === "dns-on" && result.config_file) lines.push("Записан файл: " + result.config_file);
-      if (job.action === "dns-on" && result.selected_providers?.length) lines.push("Выбраны: " + result.selected_providers.join(", "));
-    } else if (job.action === "dns-verify") {
-      lines = ["Файл: " + (result.config_file || "—"), "Прямой маршрут: " + (result.direct?.success ? "DNS ответил" : result.direct?.reason || "нет ответа"), "Выбранный VLESS: " + (result.selected_vless?.success ? "DNS ответил" : result.selected_vless?.reason || "не проверен"), result.scope || ""];
-    } else if (job.action === "doctor-network") {
-      lines = (result.checks || []).map(c => `${c.ok ? "ОК" : "Сбой"} · ${c.name}: ${c.detail}${c.action ? ` · ${c.action}` : ""}`);
+    if (job.action === "doctor-network") {
+      lines = (result.checks || []).map(c => `${c.name}: ${c.ok ? "норма" : "сбой"}. ${c.detail}${c.action ? "\n" + c.action : ""}`);
     } else if (job.action === "doctor") {
-      lines = Object.entries(result.checks || {}).map(([name, ok]) => `${ok ? "ОК" : "Сбой"} · ${name}`);
+      lines = Object.entries(result.checks || {}).map(([name, ok]) => `${name}: ${ok ? "норма" : "сбой"}`);
     } else if (job.action === "startup-check") {
-      const format = (title, check) => `${check?.skipped ? "Пропущено" : check?.ok ? "ОК" : "Сбой"} · ${title}: ${(check?.lines || []).join(" · ") || "нет вывода"}`;
-      lines = [format("Xray -xtest", result.config_test), format("XKeen PBR", result.pbr_status), format("Entware proxy", result.proxy_status), `Метка генерируемых VLESS: ${result.outbound_mark || "не задана"}`];
+      const format = (title, check) => `${title}: ${check?.skipped ? "пропущено" : check?.ok ? "успешно" : "сбой"}\n${(check?.lines || []).join("\n") || "нет вывода"}`;
+      lines = [format("xkeen -xtest", result.config_test), format("XKeen PBR", result.pbr_status), format("Entware proxy", result.proxy_status), `Метка генерируемых VLESS: ${result.outbound_mark || "не задана"}`];
       if (!result.config_test?.ok && !result.config_test?.skipped) lines.push("Конфигурация Xray не прошла проверку.");
-      lines.push("Проверка конфигурации отдельным Xray пропущена; доступность API проверяется отдельно.");
+      lines.push("Проверка API выполняется отдельно.");
     } else if (job.action === "lan-repair") {
       const path = (status, key) => status?.[key]?.known ? status[key].present ? "правило найдено" : "правило отсутствует" : "проверка недоступна";
       lines = [
@@ -916,56 +1196,141 @@
     } else if (job.action === "plan") {
       lines = [`Поддерживаемых ключей: ${result.supported_nodes ?? 0}`, `Новых или изменённых: ${result.new_or_changed ?? 0}`, `Не-VLESS записей пропущено: ${result.ignored_non_vless ?? 0}`, `Конфигурация изменится: ${result.configuration_changed ? "да" : "нет"}`];
     } else if (job.action === "sync") {
-      lines = [`Из подписки: ${result.fetched_nodes ?? "?"}${result.fetched_at ? ` · ${dateLabel(result.fetched_at)}` : ""}`, `Применено из подписки: ${result.applied_nodes ?? "?"}`, `Новых ключей в ответе: ${result.new_nodes ?? "?"}`, `Обновлено названий: ${result.renamed_nodes ?? "?"}`, `Убрано из рабочего списка: ${result.removed_nodes ?? "?"}`];
+      lines = [`Из подписки: ${result.fetched_nodes ?? "?"}${result.fetched_at ? ` (${dateLabel(result.fetched_at)})` : ""}`, `Применено из подписки: ${result.applied_nodes ?? "?"}`, `Новых ключей в ответе: ${result.new_nodes ?? "?"}`, `Обновлено названий: ${result.renamed_nodes ?? "?"}`, `Убрано из рабочего списка: ${result.removed_nodes ?? "?"}`];
       if (result.skipped_tls > 0) lines.push(`Пропущено строк VLESS+TLS: ${result.skipped_tls}. Параметр allow_tls_nodes выключен.`);
       if (result.skipped_other > 0) lines.push(`Пропущено записей других протоколов: ${result.skipped_other}.`);
       if (result.duplicate_rows > 0) lines.push(`Совпадающих конфигураций в ответе: ${result.duplicate_rows}. Каждая добавляется один раз.`);
     } else if (job.action === "keys-check") {
-      lines = (result.Keys || []).map(k => `${k.Active ? "Активный ключ" : "Ключ"} · ${k.Name || k.Tag}: ${k.PingMS == null ? "нет ответа" : Math.round(k.PingMS) + " мс"}`);
+      lines = (result.Keys || []).map(k => `${k.Name || k.Tag}${k.Active ? " (активный)" : ""}: ${k.PingMS == null ? "нет ответа" : Math.round(k.PingMS) + " мс"}`);
       if (result.APIWarning) lines.unshift(result.APIWarning);
     }
     if (lines.length) {
-      const id = job.action.startsWith("dns-") ? "dnsResult" : "systemResult";
-      text(id, lines.join("\n"));
-      $(id).hidden = false;
+      text("systemResult", lines.join("\n"));
+      $("systemResult").hidden = false;
     }
   }
+  const updatePhases = {
+    staged: "Пакет подготовлен", quiescing: "Остановка Hot Watcher", stopped: "Hot Watcher остановлен",
+    installed: "Файлы заменены", validating: "Проверка новой версии", restarting: "Перезапуск Hot Watcher",
+    committed: "Установка завершена", rolling_back: "Возврат к предыдущей версии", rolled_back: "Выполнен откат"
+  };
+
   async function refreshUpdate() {
     const policyRevision = updatePolicyRevision;
     try {
       const state = await api("/api/update");
       text("installedVersion", state.installed);
-      text("availableVersion", state.available && state.verified ? state.available : "Нет кандидата");
-      text("updateMode", !state.enabled ? "Обновления выключены" : state.mode === "auto" ? "Автоустановка" : "Ручная установка");
-      text("lastUpdateCheck", state.last_check && !state.last_check.startsWith("0001") ? "Проверено: " + dateLabel(state.last_check) : "Проверка ещё не выполнялась");
+      const checked = state.last_check && !state.last_check.startsWith("0001");
+      const available = state.available && state.verified;
+      const auto = state.enabled && state.mode === "auto";
+      const canInstall = state.enabled && available && !state.paused && !state.pending_phase && !state.state_invalid;
+      const failed = state.state_invalid || state.check_failed;
+      let description = checked ? "Подходящих обновлений нет" : "Обновления ещё не проверялись";
+      if (state.available) description = available ? "Доступна версия " + state.available : "Новая версия не подтверждена";
+      if (state.check_failed) description = "Ошибка проверки" + (available ? ". Ранее найдена версия " + state.available : "");
+      if (state.state_invalid) description = "Данные обновлений повреждены. Установка заблокирована.";
+      text("availableVersion", description);
+      $("availableVersion").className = failed ? "update-error" : available ? "update-available" : "";
+      $("lastUpdateCheck").hidden = !checked;
+      if (checked) text("lastUpdateCheck", "Последняя проверка " + dateLabel(state.last_check));
+
       const last = state.last_result;
-      text("updateResult", state.state_invalid ? "Состояние повреждено" : state.check_failed ? "Ошибка проверки" : last?.outcome === "installed" ? "Установлена " + last.target : last?.outcome === "rolled_back" ? "Выполнен откат" : last?.outcome === "deferred" ? "Установка " + last.target + " остановлена: " + (last.reason || "проверьте журнал") : "Нет данных");
-      text("updatePhase", state.pending_phase ? "Этап: " + state.pending_phase : "Нет текущей установки");
+      $("updatePhase").hidden = !state.pending_phase;
+      if (state.pending_phase) text("updatePhase", updatePhases[state.pending_phase] || "Этап установки: " + state.pending_phase);
+      $("updateResult").hidden = !last || !!state.pending_phase;
+      if (last) {
+        if (last.outcome === "installed") {
+          const version = last.target && last.target !== state.installed ? " версии " + last.target : "";
+          text("updateResult", "Установка" + version + " завершена" + (last.time ? " " + dateLabel(last.time) : ""));
+        } else if (last.outcome === "rolled_back") {
+          text("updateResult", "После попытки установить " + last.target + " выполнен откат");
+        } else {
+          text("updateResult", "Установка " + last.target + " отложена: " + (last.reason || "проверьте журнал"));
+        }
+        $("updateResult").className = last.outcome === "installed" ? "detail-text" : "update-warning";
+      }
+
+      text("updateMode", !state.enabled ? "Обновления отключены" : auto ? "Автоустановка" : "Ручная установка");
+      const restrictions = [];
+      if (state.paused) restrictions.push(state.enabled ? "Установка приостановлена. Проверки продолжаются." : "Установка приостановлена.");
+      if (state.pinned_version) restrictions.push("Закреплена версия " + state.pinned_version + "." + (auto ? " Автоустановка недоступна." : ""));
+      $("updateAdvancedState").hidden = !restrictions.length;
+      if (restrictions.length) text("updateAdvancedState", restrictions.join(" "));
       if (!updatePolicyDirty && policyRevision === updatePolicyRevision) $("updatePolicy").value = state.policy || "patch";
-	  $("enableUpdateButton").hidden = !!state.enabled;
-      $("autoUpdateButton").disabled = !!state.enabled && state.mode === "auto";
-      $("pauseUpdateButton").disabled = !state.enabled;
-      text("updateAdvancedState", (!state.enabled ? "Обновления отключены" : state.paused ? "Установка приостановлена" : "Установка разрешена") + (state.pinned_version ? " · закреплена " + state.pinned_version : " · версия не закреплена"));
-      $("pauseInstallButton").disabled = !state.enabled || !!state.paused;
-      $("resumeInstallButton").disabled = !state.paused;
-      $("downloadUpdateButton").disabled = !state.enabled || state.state_invalid;
-      $("unpinUpdateButton").disabled = !state.pinned_version;
-      $("installUpdateButton").disabled = !state.enabled || !!state.paused || !state.verified || !state.available || !!state.pending_phase || state.state_invalid;
-      $("checkUpdateButton").disabled = !state.enabled || state.state_invalid;
+      $("enableUpdateButton").hidden = !!state.enabled;
+      $("enableUpdateButton").disabled = !!state.state_invalid;
+      $("autoUpdateButton").hidden = auto;
+      $("autoUpdateButton").disabled = !!state.state_invalid;
+      $("pauseUpdateButton").hidden = !state.enabled;
+      $("pauseInstallButton").hidden = !state.enabled || !!state.paused;
+      $("resumeInstallButton").hidden = !state.paused;
+      $("unpinUpdateButton").hidden = !state.pinned_version;
+      $("downloadUpdateButton").disabled = !state.enabled || !!state.state_invalid;
+      $("retryUpdateButton").disabled = !!state.state_invalid || !!state.pending_phase;
+      $("installUpdateButton").hidden = !canInstall;
+      $("installUpdateButton").disabled = !canInstall;
+      $("checkUpdateButton").hidden = !state.enabled;
+      $("checkUpdateButton").disabled = !state.enabled || !!state.state_invalid;
+      const primary = !state.enabled ? "enableUpdateButton" : canInstall && !failed ? "installUpdateButton" : "checkUpdateButton";
+      for (const id of ["enableUpdateButton", "installUpdateButton", "checkUpdateButton"]) {
+        $(id).className = id === primary ? "button primary" : "button secondary";
+      }
     } catch (error) { showBanner("Обновления", error.message, "failed"); }
   }
+  const actionNames = {
+    sync: "Синхронизация",
+    "check-key": "Проверка ключа",
+    "url-test": "URL Test",
+    select: "Выбор ключа",
+    pin: "Закрепление ключа",
+    auto: "Автовыбор",
+    "delete-emergency": "Аварийный ключ",
+    "lan-repair": "Восстановление правил XKeen",
+    "update-enable": "Включение обновлений",
+    "update-check": "Проверка обновлений",
+    "update-install": "Установка обновления",
+    "update-auto": "Автоустановка обновлений",
+    "update-disable": "Отключение обновлений",
+    "update-pause-on": "Пауза установки",
+    "update-pause-off": "Возобновление установки",
+    "update-download": "Загрузка пакета",
+    "update-retry": "Повторная попытка",
+    "dns-test": "Проверка DoH",
+    "dns-verify": "Проверка файла DNS и API",
+    "dns-on": "Включение DNS auto",
+    "dns-off": "Откат DNS auto",
+    doctor: "Проверка готовности",
+    "startup-check": "Проверка условий запуска XKeen",
+    "doctor-network": "Диагностика сети",
+    plan: "План подписки",
+    "keys-check": "Проверка ключей",
+    adopt: "Первое подключение",
+    reconcile: "Согласование Xray",
+    gc: "Очистка ключей",
+    recover: "Завершение операции",
+    abort: "Откат операции",
+    "hold-on": "Пауза синхронизации",
+    "hold-off": "Возобновление синхронизации",
+    "url-migrate": "Перенос адреса подписки",
+    "hard-sync": "Прямая синхронизация",
+    emergency: "Применение аварийного ключа",
+    "key priority": "Сохранение приоритетов",
+    "subscription schedule": "Изменение расписания"
+  };
   async function startAction(action, tag = "", extra = {}) {
-    const names = { sync: "Синхронизация", "check-key": "Проверка ключа", "url-test": "URL Test", select: "Выбор ключа", pin: "Закрепление ключа", auto: "Автовыбор", "delete-emergency": "Аварийный ключ", "lan-repair": "Восстановление правил XKeen", "update-enable": "Включение обновлений", "update-check": "Проверка обновлений", "update-install": "Установка обновления", "update-auto": "Автоустановка обновлений", "update-disable": "Отключение обновлений", "update-pause-on": "Пауза установки", "update-pause-off": "Возобновление установки", "update-download": "Загрузка пакета", "update-retry": "Повторная попытка", "dns-test": "Проверка DoH", "dns-verify": "Проверка DNS-маршрутов", "dns-on": "Включение DNS auto", "dns-off": "Откат DNS auto", doctor: "Проверка готовности", "startup-check": "Проверка условий запуска XKeen", "doctor-network": "Диагностика сети", plan: "План подписки", "keys-check": "Проверка ключей", adopt: "Первое подключение", reconcile: "Согласование Xray", gc: "Очистка ключей", recover: "Завершение операции", abort: "Откат операции", "hold-on": "Пауза синхронизации", "hold-off": "Возобновление синхронизации", "url-migrate": "Перенос адреса подписки" };
     try {
       const job = await api("/api/action", { method: "POST", body: JSON.stringify({ action, tag, ...extra }) });
       activeJob = job.id;
       webJob = { id: job.id, action, state: "running", message: "Ожидает завершения" };
       if (currentActivity) renderActivity(currentActivity);
       refreshActivity();
-      if (action === "url-test") { liveReport = null; location.hash = "#url-test"; navigate(); }
-      showBanner(names[action] || "Операция", action === "update-install" ? "Установщик запущен. Панель может ненадолго перезапуститься." : "Выполняется…");
+      if (action === "url-test") {
+        liveReport = null;
+        if (activePage() !== "url-test") location.hash = "#url-test";
+      }
+      showBanner(actionNames[action] || "Операция", action === "update-install" ? "Установщик запущен. Панель может ненадолго перезапуститься." : "Выполняется…");
       await pollJob(job.id);
-    } catch (error) { showBanner(names[action] || "Операция", error.message, "failed"); }
+    } catch (error) { showBanner(actionNames[action] || "Операция", error.message, "failed"); }
   }
   async function pollJob(expectedID) {
     if (!expectedID || expectedID !== activeJob) return;
@@ -1085,19 +1450,42 @@
       $("newToken").value = "";
       csrf = "";
       showLogin("Токен изменён. Войдите с новым токеном.");
-    } catch (error) { showBanner("Токен WebUI", error.message, "failed"); }
+    } catch (error) { showBanner("Токен доступа", error.message, "failed"); }
   }
 
+  $("tokenInput").addEventListener("input", () => {
+    $("tokenInput").setAttribute("aria-invalid", "false");
+    $("loginError").hidden = true;
+    $("loginError").textContent = "";
+  });
   $("loginForm").addEventListener("submit", async (event) => {
     event.preventDefault();
+    const button = $("loginButton");
+    if (button.disabled) return;
+    const input = $("tokenInput");
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = "Проверка токена…";
+    input.readOnly = true;
     $("loginError").hidden = true;
     try {
-      const data = await api("/api/login", { method: "POST", body: JSON.stringify({ token: $("tokenInput").value }) });
+      const data = await api("/api/login", { method: "POST", body: JSON.stringify({ token: input.value }) });
       csrf = data.csrf;
-      $("tokenInput").value = "";
-      showApp();
-      await refresh();
-    } catch (error) { $("loginError").hidden = false; text("loginError", error.message); }
+      input.value = "";
+    } catch (error) {
+      const invalid = error.status === 401;
+      input.setAttribute("aria-invalid", String(invalid));
+      $("loginError").hidden = false;
+      text("loginError", invalid ? "Неверный токен. Попробуйте ещё раз." : error.message);
+      if (invalid) input.select();
+      return;
+    } finally {
+      input.readOnly = false;
+      button.disabled = false;
+      button.textContent = label;
+    }
+    showApp();
+    await refresh();
   });
   $("logoutButton").addEventListener("click", async () => { try { await api("/api/logout", { method: "POST", body: "{}" }); } catch (_) {} csrf = ""; showLogin(); });
   $("syncButton").addEventListener("click", () => startAction("sync"));
@@ -1120,31 +1508,67 @@
       return startAction("delete-emergency", emergency.Tag);
     }
   });
-  $("refreshSystemButton").addEventListener("click", () => { refreshSystem(); refreshActivity(); });
+  $("refreshSystemButton").addEventListener("click", () => { refreshSystem(); refreshActivity(); refresh(true); });
   $("repairLANButton").addEventListener("click", () => {
     if (window.confirm("XKeen пересоздаст правила перехвата LAN. Это может кратко прервать соединения. Продолжить?")) startAction("lan-repair");
   });
   $("stopActivityButton").addEventListener("click", () => controlActivity("/api/activity/stop", "Пауза фоновых задач"));
   $("resumeActivityButton").addEventListener("click", () => controlActivity("/api/activity/resume", "Возобновление фоновых задач"));
-	$("refreshDNSButton").addEventListener("click", refreshDNS);
-  $("dnsCatalogText").addEventListener("input", () => { dnsCatalogDirty = true; });
+  $("refreshDNSButton").addEventListener("click", refreshDNS);
+  $("dnsCatalogText").addEventListener("input", () => {
+    dnsCatalogDirty = true;
+    renderDNSChoices();
+  });
+  $("dnsAutoSelect").addEventListener("change", () => { dnsCatalogDirty = true; });
   $("dnsOnButton").addEventListener("click", () => startDNSAction("dns-on"));
   $("dnsTestButton").addEventListener("click", () => startDNSAction("dns-test"));
-for (const [id, action] of Object.entries({ dnsOffButton: "dns-off", dnsVerifyButton: "dns-verify", doctorButton: "doctor", startupCheckButton: "startup-check", doctorNetworkButton: "doctor-network", planButton: "plan", keysCheckButton: "keys-check", adoptButton: "adopt", reconcileButton: "reconcile", gcButton: "gc", recoverButton: "recover", abortButton: "abort", holdOnButton: "hold-on", holdOffButton: "hold-off", migrateSubscriptionButton: "url-migrate", autoUpdateButton: "update-auto", pauseUpdateButton: "update-disable", pauseInstallButton: "update-pause-on", resumeInstallButton: "update-pause-off", downloadUpdateButton: "update-download", retryUpdateButton: "update-retry" })) {
-	  $(id).addEventListener("click", () => startAction(action));
-	}
-	$("pinUpdateButton").addEventListener("click", () => { const version = $("pinnedVersion").value.trim(); if (version) pinUpdate(version); else showBanner("Версия обновления", "Введите номер версии.", "failed"); });
-	$("unpinUpdateButton").addEventListener("click", () => pinUpdate(""));
-	$("saveSubscriptionButton").addEventListener("click", saveSubscriptionURL);
-	$("changeTokenButton").addEventListener("click", changeToken);
-	$("enableUpdateButton").addEventListener("click", () => startAction("update-enable"));
+  for (const [id, action] of Object.entries({
+    dnsOffButton: "dns-off",
+    dnsVerifyButton: "dns-verify",
+    doctorButton: "doctor",
+    startupCheckButton: "startup-check",
+    doctorNetworkButton: "doctor-network",
+    planButton: "plan",
+    keysCheckButton: "keys-check",
+    adoptButton: "adopt",
+    reconcileButton: "reconcile",
+    gcButton: "gc",
+    recoverButton: "recover",
+    abortButton: "abort",
+    holdOnButton: "hold-on",
+    holdOffButton: "hold-off",
+    migrateSubscriptionButton: "url-migrate",
+    autoUpdateButton: "update-auto",
+    pauseUpdateButton: "update-disable",
+    pauseInstallButton: "update-pause-on",
+    resumeInstallButton: "update-pause-off",
+    downloadUpdateButton: "update-download",
+    retryUpdateButton: "update-retry"
+  })) {
+    $(id).addEventListener("click", () => startAction(action));
+  }
+  $("pinUpdateButton").addEventListener("click", () => {
+    const version = $("pinnedVersion").value.trim();
+    if (version) pinUpdate(version);
+    else showBanner("Версия обновления", "Введите номер версии.", "failed");
+  });
+  $("unpinUpdateButton").addEventListener("click", () => pinUpdate(""));
+  $("subscriptionURLForm").addEventListener("submit", event => {
+    event.preventDefault();
+    return saveSubscriptionURL();
+  });
+  $("changeTokenForm").addEventListener("submit", event => {
+    event.preventDefault();
+    return changeToken();
+  });
+  $("enableUpdateButton").addEventListener("click", () => startAction("update-enable"));
   $("checkUpdateButton").addEventListener("click", () => startAction("update-check"));
   $("installUpdateButton").addEventListener("click", () => startAction("update-install"));
   $("updatePolicy").addEventListener("change", () => { updatePolicyDirty = true; });
   $("savePolicyButton").addEventListener("click", saveUpdatePolicy);
   $("saveSitesButton").addEventListener("click", saveSites);
-  $("addSiteButton").addEventListener("click", () => { addSiteRow(); sitesDirty = true; });
-  $("keySearch").addEventListener("input", () => renderKeys(current?.keys));
+  $("addSiteButton").addEventListener("click", () => addSiteRow());
+  $("keySearch").addEventListener("input", filterKeys);
   $("selectVisibleKeys").addEventListener("change", () => {
     const selected = $("selectVisibleKeys").checked;
     for (const tag of visiblePriorityKeys) {
@@ -1152,6 +1576,12 @@ for (const [id, action] of Object.entries({ dnsOffButton: "dns-off", dnsVerifyBu
       else selectedPriorityKeys.delete(tag);
     }
     renderKeys(current?.keys);
+  });
+  $("showMoreKeys").addEventListener("click", () => {
+    const firstNew = keyRowsLimit;
+    keyRowsLimit += keyPageSize;
+    renderKeys(current?.keys);
+    $("keysBody").children[firstNew]?.querySelector("input")?.focus();
   });
   $("bulkKeyPriority").addEventListener("input", updatePriorityToolbar);
   $("applyBulkKeyPriority").addEventListener("click", () => {
@@ -1164,27 +1594,30 @@ for (const [id, action] of Object.entries({ dnsOffButton: "dns-off", dnsVerifyBu
   $("clearKeySearch").addEventListener("click", () => {
     $("keySearch").value = "";
     $("keySearch").focus();
-    renderKeys(current?.keys);
+    filterKeys();
   });
   $("mobileMenuButton").addEventListener("click", () => {
     setMobileMenu($("mobileMenuButton").getAttribute("aria-expanded") !== "true");
   });
-  $("panelNavigation").addEventListener("click", (event) => {
-    const link = event.target.closest(".nav-link");
-    if (link?.getAttribute("aria-current") === "page" && $("mobileMenuButton").getAttribute("aria-expanded") === "true") {
-      setMobileMenu(false);
-      $("mobileMenuButton").focus();
-    }
-  });
+  for (const name of ["click", "focusin"]) {
+    window.addEventListener(name, (event) => {
+      if ($("mobileMenuButton").getAttribute("aria-expanded") !== "true") return;
+      if (!event.target.closest(".sidebar")) setMobileMenu(false);
+      else if (name === "click" && event.target.closest("a")) {
+        setMobileMenu(false);
+        if (event.target.closest('[aria-current="page"]')) $("mobileMenuButton").focus();
+      }
+    });
+  }
   window.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && $("mobileMenuButton").getAttribute("aria-expanded") === "true") {
       setMobileMenu(false);
       $("mobileMenuButton").focus();
     }
   });
-  window.matchMedia?.("(max-width:780px)").addEventListener("change", () => setMobileMenu(false));
+  window.matchMedia?.("(max-width: 900px)").addEventListener("change", () => setMobileMenu(false));
   $("dismissBanner").addEventListener("click", () => { $("operationBanner").hidden = true; });
-  window.addEventListener("hashchange", navigate);
+  window.addEventListener("hashchange", (event) => { if (csrf) navigate(event); });
 
   (async () => {
     try {

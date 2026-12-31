@@ -44,7 +44,12 @@ async function app() {
     document: { hidden: false, getElementById: id => { assert(elements.has(id), `unknown ID ${id}`); return elements.get(id); }, querySelectorAll: () => [],
       createElement: tag => { if (!/^[a-z][a-z0-9-]*$/i.test(tag)) throw new Error('Document.createElement: Invalid element name'); return new Element(tag); },
       createElementNS: (_, tag) => new Element(tag), createDocumentFragment: () => new Element('#fragment') },
-    location: { hash: '#keys' }, window: { scrollTo() {}, addEventListener() {} },
+    location: { hash: '#keys' }, URLSearchParams,
+    window: {
+      scrollTo() {},
+      addEventListener(name, handler) { this['on' + name] = handler; },
+      history: { replaceState(_, __, hash) { context.location.hash = hash; } }
+    },
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); }, setTimeout: (fn, delay) => { timers.push({ fn, delay }); }, console,
     Blob, URL: { createObjectURL: blob => { downloads.push(blob); return 'blob:test'; }, revokeObjectURL() {} },
     fetch: async (url, options) => {
@@ -307,15 +312,15 @@ test('idle tabs poll activity only while System is visible', async () => {
 test('activity panel distinguishes the lock from a web job and labels deferred pause', async () => {
   const a = await app();
   a.renderActivity({ lock: { busy: true, pid: 321, operation: 'sync' }, elapsed_seconds: 85, background_paused: false, stop_requested: false, can_stop: true, message: 'Загрузка подписки' });
-  assert.match(a.elements.get('activityState').textContent, /Выполняется: sync/);
+  assert.match(a.elements.get('activityState').textContent, /Выполняется: Синхронизация/);
   assert.equal(a.elements.get('activityElapsed').textContent, '1 мин 25 сек');
   assert.match(a.elements.get('activityMessage').textContent, /Загрузка подписки/);
   assert.equal(a.elements.get('stopActivityButton').disabled, false);
   a.setWebJob({ action: 'pin', state: 'running', message: 'Ожидает блокировку' });
-  assert.match(a.elements.get('activityWebJob').textContent, /Запрос из панели: pin · Ожидает блокировку/);
+  assert.match(a.elements.get('activityWebJob').textContent, /Запрос из панели: Закрепление ключа\s+Ожидает блокировку/);
   assert.equal(a.elements.get('activityWebJob').hidden, false);
   a.setWebJob({ action: 'pin', state: 'waiting', message: 'Ожидает блокировку' });
-  assert.match(a.elements.get('activityWebJob').textContent, /В очереди панели: pin/);
+  assert.match(a.elements.get('activityWebJob').textContent, /В очереди панели: Закрепление ключа/);
   a.renderActivity({ lock: { busy: true, operation: 'sync' }, elapsed_seconds: 90, stop_requested: true, can_stop: false });
   assert.match(a.elements.get('activityState').textContent, /Завершает перед паузой/);
   assert.equal(a.elements.get('stopActivityButton').disabled, true);
@@ -323,14 +328,16 @@ test('activity panel distinguishes the lock from a web job and labels deferred p
 test('activity from another browser tab stays visible without a shared lock', async () => {
   const a = await app();
   a.renderActivity({ lock: { busy: false }, web_job: { id: 9, action: 'update-check', state: 'running', elapsed_seconds: 68 }, message: 'Задача панели выполняется или ожидает блокировки', can_stop: true });
-  assert.match(a.elements.get('activityState').textContent, /Задача панели: update-check/);
+  assert.match(a.elements.get('activityState').textContent, /Задача панели: Проверка обновлений/);
   assert.equal(a.elements.get('activityElapsed').textContent, '1 мин 8 сек');
-  assert.match(a.elements.get('activityWebJob').textContent, /Запрос из панели: update-check/);
+  assert.match(a.elements.get('activityWebJob').textContent, /выполняется или ожидает блокировки/);
   assert.equal(a.elements.get('activityWebJob').hidden, false);
   assert.doesNotMatch(a.elements.get('activityState').textContent, /Нет активных операций/);
   a.renderActivity({ lock: { busy: false }, message: 'Нет операции под общей блокировкой', can_stop: true });
-  assert.equal(a.elements.get('activityState').textContent, 'Нет операции под общей блокировкой');
+  assert.equal(a.elements.get('activityState').textContent, 'Нет общей блокировки');
   assert.equal(a.elements.get('activityWebJob').hidden, true);
+  assert.equal(a.elements.get('activityElapsed').hidden, true);
+  assert.equal(a.elements.get('activityMessage').hidden, true);
 });
 test('unknown Xray log settings are not presented as disabled logging', async () => {
   const a = await app();
@@ -366,6 +373,11 @@ test('LAN repair remains available when only IPv6 interception is missing', asyn
   a.renderOverview(fixture());
   a.renderSystem({ ...fixture().system, lan_interception: { checked_at: '2026-10-08T09:05:00Z', tcp: { known: true, present: true }, udp: { known: true, present: true }, tcp_ipv6: { known: true, present: false }, udp_ipv6: { known: true, present: false } } });
   assert.equal(a.elements.get('repairLANButton').disabled, false);
+  assert.equal(a.elements.get('lanIPv6Warning').hidden, false);
+  assert.equal(a.elements.get('lanRepair').hidden, false);
+  a.renderSystem({ ...fixture().system, lan_interception: { tcp: { known: true, present: true }, udp: { known: true, present: true } } });
+  assert.equal(a.elements.get('lanRepair').hidden, true);
+  assert.equal(a.elements.get('repairLANButton').disabled, true);
 });
 test('LAN repair result shows postcheck and sanitized diagnostic summary', async () => {
   const a = await app();
@@ -388,6 +400,29 @@ test('activity stop and resume use authenticated POST requests', async () => {
   const resume = a.calls.find(c => c.url === '/api/activity/resume');
   assert.equal(resume.options.method, 'POST');
   assert.equal(resume.options.headers['X-HW-CSRF'], 'test');
+});
+test('system forms submit private fields in authenticated PUT bodies and clear them on success', async () => {
+  const a = await app();
+  a.setSession();
+  const send = async (id, endpoint, payload) => {
+    let prevented = false;
+    await a.elements.get(id).listeners.submit({ preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    const request = a.calls.find(c => c.url === endpoint);
+    assert.equal(request.options.method, 'PUT');
+    assert.equal(request.options.headers['X-HW-CSRF'], 'test');
+    assert.deepEqual(JSON.parse(request.options.body), payload);
+  };
+  const url = 'https://example.org/subscription/test';
+  a.elements.get('subscriptionURL').value = url;
+  await send('subscriptionURLForm', '/api/subscription-url', { url });
+  assert.equal(a.elements.get('subscriptionURL').value, '');
+  a.elements.get('currentToken').value = 'previous-test-token';
+  a.elements.get('newToken').value = 'replacement-test-token';
+  await send('changeTokenForm', '/api/token', { current: 'previous-test-token', new: 'replacement-test-token' });
+  assert.equal(a.elements.get('currentToken').value, '');
+  assert.equal(a.elements.get('newToken').value, '');
+  assert.equal(a.elements.get('appScreen').hidden, true);
 });
 test('empty key inventories are rendered without throwing', async () => {
   const a = await app();
@@ -429,9 +464,10 @@ test('job polling follows a newer job created in another tab', async () => {
   };
   a.setSession();
   await a.elements.get('syncButton').listeners.click();
-  assert.match(a.elements.get('activityWebJob').textContent, /sync/);
+  assert.match(a.elements.get('activityState').textContent, /Синхронизация/);
   await a.timers.shift().fn();
-  assert.match(a.elements.get('activityWebJob').textContent, /check-key/);
+  assert.match(a.elements.get('activityState').textContent, /Проверка ключа/);
+  assert.match(a.elements.get('activityWebJob').textContent, /Проверка из второй вкладки/);
   await a.timers.shift().fn();
   assert.equal(a.elements.get('activityWebJob').hidden, true);
   assert.equal(a.elements.get('operationMessage').textContent, 'Проверка завершена');
@@ -475,7 +511,7 @@ test('URL Test shows live site progress and a completed report', async () => {
     { site: 'https://youtube.com/', ok: false, reason: 'проверка не завершена' }
   ] };
   a.renderResults(report, true);
-  assert.match(a.elements.get('resultSummary').textContent, /Проверено 2 из 3 · HTTPS-ответ 1 · ошибка проверки 1/);
+  assert.match(a.elements.get('resultSummary').textContent, /Проверено 2 из 3.*HTTPS-ответов: 1.*Ошибок: 1/);
   assert.match(a.elements.get('resultList').textContent, /HTTP 403/);
   assert.match(a.elements.get('resultList').textContent, /Ожидает проверки/);
   assert.equal(a.elements.get('downloadReportButton').disabled, true);
@@ -517,7 +553,8 @@ test('DNS page shows file state and probe results without treating a local DoH r
   assert.match(a.elements.get('dnsOnButton').textContent, /обновить DNS auto/);
   assert.equal(a.elements.get('dnsOffButton').disabled, false);
   a.renderJobResult({ action: 'dns-test', result: [{ name: 'Cloudflare', success: true, median_ms: 28, responses: 3 }] });
-  assert.match(a.elements.get('dnsResult').textContent, /Cloudflare: доступен · 28 мс · 3\/3/);
+  const probe = a.elements.get('dnsResult').querySelector('.dns-probe');
+  assert.deepEqual(probe.children.map(cell => cell.textContent), ['Cloudflare', 'Доступен', '28 мс', '3/3 ответов']);
   a.renderJobResult({ action: 'dns-verify', result: { direct: { success: true }, selected_vless: { checked: false, reason: 'неприменим' }, scope: 'Временный Xray' } });
   assert.match(a.elements.get('dnsResult').textContent, /Выбранный VLESS: неприменим/);
   a.setSession();
@@ -667,4 +704,239 @@ test('update policy draft survives polling and drops pre-save responses', async 
   poll();
   await tick();
   assert.equal(select.value, 'patch');
+});
+
+test('DNS catalog and provider checkboxes share the same draft', async () => {
+  const a = await app();
+  const state = { providers: [
+    { id: 'cloudflare', name: 'Cloudflare', url: 'https://1.1.1.1/dns-query', selected: true, eligible: true },
+    { id: 'google', name: 'Google', url: 'https://8.8.8.8/dns-query', selected: false, eligible: true },
+    { id: 'ref', name: 'Reference', url: 'udp://1.1.1.1', eligible: false }
+  ] };
+  a.renderDNS(state);
+  const field = a.elements.get('dnsCatalogText');
+  const choices = () => a.elements.get('dnsChoices').querySelectorAll('input');
+  const toggle = a.elements.get('dnsAutoSelect');
+  assert.deepEqual(choices().map(c => c.checked), [true, false]);
+  const google = choices()[1];
+  google.checked = true;
+  google.listeners.change();
+  assert.match(field.value, /^https:\/\/8\.8\.8\.8\/dns-query$/m);
+  field.value = field.value.replace('https://1.1.1.1', '# https://1.1.1.1');
+  field.listeners.input();
+  assert.deepEqual(choices().map(c => c.checked), [false, true]);
+  toggle.checked = false;
+  toggle.listeners.change();
+  a.renderDNS(state);
+  assert.equal(toggle.checked, false);
+  assert.deepEqual(choices().map(c => c.checked), [false, true]);
+  a.setSession();
+  await a.elements.get('dnsTestButton').listeners.click();
+  const payload = JSON.parse(a.calls.find(c => c.url === '/api/action').options.body);
+  assert.deepEqual(payload.providers, ['google']);
+  assert.equal(payload.auto_select, false);
+});
+
+test('show more preserves drafts and bulk selection covers all filtered keys', async () => {
+  const a = await app();
+  const keys = Array.from({ length: 34 }, (_, index) => ({ tag: 'tag-' + index, name: index === 33 ? 'Other' : 'Match ' + index, Applied: true }));
+  a.renderOverview(fixture({ keys: { Keys: keys } }));
+  const elements = a.elements;
+  const body = elements.get('keysBody');
+  const more = elements.get('showMoreKeys');
+  const search = elements.get('keySearch');
+  assert(body.children.length < keys.length);
+  assert.equal(more.hidden, false);
+  search.value = 'Match';
+  search.listeners.input();
+  const select = elements.get('selectVisibleKeys');
+  select.checked = true;
+  select.listeners.change();
+  elements.get('bulkKeyPriority').value = '85';
+  elements.get('applyBulkKeyPriority').listeners.click();
+  more.listeners.click();
+  assert.equal(body.children.length, 33);
+  assert.equal(more.hidden, true);
+  assert.equal(body.children[32].querySelector('form').querySelector('input').value, '85');
+  search.value = 'Other';
+  search.listeners.input();
+  assert.equal(body.children[0].querySelector('form').querySelector('input').value, '0');
+  assert.match(elements.get('saveKeyPriorities').textContent, /33/);
+});
+
+test('overview route reflects runtime pin and process without duplicate tag labels', async () => {
+  const a = await app();
+  const status = { adopted:true, api_reachable:true, balancer_api_reachable:true, selected_present:true, balancer_pin_matches:true };
+  a.renderOverview(fixture({ status }));
+  assert.equal(a.elements.get('connectionBadge').textContent, 'Выбран в Xray');
+  assert.equal(a.elements.get('apiDetail').hidden, true);
+  assert.equal(a.elements.get('testMetric').textContent, '1 сайт');
+  assert.equal(a.elements.get('selectedTag').hidden, false);
+  assert.match(a.elements.get('checkEffect').textContent, /сменить ключ/);
+  a.renderOverview(fixture({ status: { ...status, balancer_pin_matches: false, selection_mode:'manual' }, sites: Array(5).fill('https://example.com/') }));
+  assert.equal(a.elements.get('connectionBadge').textContent, 'Сохранённый выбор');
+  assert.match(a.elements.get('apiDetail').textContent, /не закреплён/);
+  assert.equal(a.elements.get('checkEffect').textContent, '');
+  assert.equal(a.elements.get('testMetric').textContent, '5 сайтов');
+  a.renderOverview(fixture({ status, system: {xray_running: null}, keys: {Keys: [{Selected:true,tag:'x',name:'x'}]} }));
+  assert.equal(a.elements.get('connectionBadge').textContent, 'Сохранённый выбор');
+  assert.equal(a.elements.get('selectedTag').hidden, true);
+  a.renderOverview(fixture({ status: {adopted: false}, keys: {} }));
+  assert.equal(a.elements.get('connectionBadge').hidden, true);
+  assert.equal(a.elements.get('checkButton').disabled, true);
+  assert.match(a.elements.get('apiDetail').textContent, /первому подключению/);
+});
+
+test('key filters survive navigation in a fragment without reaching the API', async () => {
+  const a = await app();
+  a.setSession();
+  a.renderOverview(fixture());
+  const search = a.elements.get('keySearch');
+  const query = 'Финляндия & +#?';
+  search.value = query;
+  search.listeners.input();
+  const fragment = a.context.location.hash;
+  assert.match(fragment, /^#keys\?q=/);
+  assert.equal(new URLSearchParams(fragment.slice(5)).get('q'), query);
+  assert.equal(a.elements.get('keysBody').children.length, 0);
+  const go = hash => {
+    a.context.location.hash = hash;
+    a.context.window.onhashchange({ type: 'hashchange' });
+  };
+  go('#keys');
+  assert.equal(search.value, '');
+  assert.equal(a.elements.get('keysBody').children.length, 1);
+  go(fragment);
+  assert.equal(search.value, query);
+  assert.equal(a.elements.get('keysBody').children.length, 0);
+  a.elements.get('clearKeySearch').listeners.click();
+  assert.equal(a.context.location.hash, '#keys');
+  assert.equal(a.elements.get('keysBody').children.length, 1);
+  assert(!a.calls.some(call => call.url.includes('q=')));
+});
+
+test('status results prioritize issues, keep unknown states and avoid duplicate rows on repeat', async () => {
+  const a = await app();
+  a.setSession();
+  const report = { generated_at: '2026-10-08T08:00:00Z', sections:[{title:'Журнал',lines:['<body>']}], checks:[
+    {state:'unknown',group:'Сеть',title:'Порт',detail:'Отключён'},
+    {state:'issue',group:'Сеть',title:'LAN',detail:'Ошибка'},
+    {state:'issue',group:'Сеть',title:'DNS',detail:'Сбой'},
+    {state:'ok',group:'Версии',title:'Xray',detail:'Версия получена'},
+    {state:'other',group:'Версии',title:'Другое',detail:'Примечание'}], text:'OK' };
+  a.context.fetch = async () => ({ ok:true, json: async () => report });
+  for (let i=0;i<2;i++) {
+    await a.elements.get('generateStatusReportButton').listeners.click();
+    const rows = a.elements.get('statusReportChecklist').children;
+    assert.equal(rows.length, 4);
+    assert.equal(rows[0].open, true);
+    assert.match(rows[0].textContent, /Требуют внимания \(2\)/);
+    assert.equal(rows[0].querySelectorAll('dl').length,1);
+    assert.equal(rows[0].querySelectorAll('dt').length,2);
+    assert.equal(rows[1].open, false);
+    assert.match(rows[3].textContent,/Примечание/);
+    assert.equal(a.elements.get('statusReportSections').querySelector('pre').textContent,'<body>');
+  }
+  await a.elements.get('logoutButton').listeners.click();
+  assert.equal(a.elements.get('statusReportChecklist').textContent,'');
+  assert.equal(a.elements.get('statusReportSections').textContent,'');
+  assert.equal(a.elements.get('statusReportIntro').hidden,false);
+});
+
+test('late status response cannot repopulate the screen after logout', async () => {
+  const a = await app();
+  a.setSession();
+  let resolve;
+  a.context.fetch = async url => {
+    if(url === '/api/diagnostics/report') await new Promise(done => {resolve = done});
+    return {ok:true,json:async()=>({sections:[{title:'private',lines:['private']}],text:'private'})};
+  };
+  const pending = a.elements.get('generateStatusReportButton').listeners.click();
+  await a.elements.get('logoutButton').listeners.click();
+  resolve();
+  await pending;
+  assert.equal(a.elements.get('statusReportSections').textContent,'');
+  assert.equal(a.elements.get('statusReportActions').hidden, true);
+  assert.equal(a.elements.get('generateStatusReportButton').disabled,false);
+});
+
+test('update page selects one context-aware primary, preserving restrictions', async () => {
+  const a = await app();
+  a.setSession();
+  a.context.location.hash = '#updates';
+  let data;
+  a.context.fetch = async url => ({ok:true, json: async()=>url==="/api/update"?data:fixture()});
+  const e = id => a.elements.get(id);
+  const ids = ["enableUpdateButton","checkUpdateButton","installUpdateButton"];
+  const step = async (overrides,main) => {
+    data = {enabled:true,mode:"notify",installed:"0.3.3",...overrides};
+    a.intervals.find(timer=>timer.delay===5000).fn();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(ids.filter(id=>!e(id).hidden && e(id).className==="button primary"),[main]);
+  };
+  const release = {available:"0.3.4",verified:true};
+  await step({enabled:false},ids[0]);
+  assert.equal(e("pauseUpdateButton").hidden,true);
+  await step({},ids[1]);
+  assert.match(e("availableVersion").textContent,/ещё не проверялись/);
+  await step(release,ids[2]);
+  assert.equal(e(ids[2]).disabled,false);
+  await step({...release,mode:"auto",paused:true,pinned_version:"0.3.4"},ids[1]);
+  assert.match(e("updateAdvancedState").textContent,/Закреплена/);
+  assert.equal(e("resumeInstallButton").hidden,false);
+  assert.equal(e(ids[2]).disabled,true);
+  await step({...release,state_invalid:true},ids[1]);
+  assert.equal(e(ids[1]).disabled,true);
+  assert.equal(e(ids[2]).disabled,true);
+  await step({...release,pending_phase:"rolling_back"},ids[1]);
+  assert.match(e("updatePhase").textContent,/Возврат/);
+  await step({...release,check_failed:true,last_result:{outcome:"rolled_back",target:"0.3.4"}},ids[1]);
+  assert.match(e("updateResult").textContent,/откат/);
+  assert.match(e("availableVersion").textContent,/Ранее найдена/);
+});
+
+test('site editor keeps newer changes made while the saved list is in flight', async () => {
+  const a = await app();
+  a.renderOverview(fixture());
+  const sites = a.elements.get('siteRows');
+  const save = a.elements.get('saveSitesButton');
+  const input = sites.querySelector('.site-input');
+  assert.equal(save.disabled, true);
+  input.value = 'first.example.com';
+  input.listeners.input();
+  assert.equal(save.disabled, false);
+  let finish;
+  a.context.fetch = async (path, options) => {
+    assert.equal(path, '/api/sites');
+    assert.equal(options.method, 'PUT');
+    assert.deepEqual(JSON.parse(options.body), { sites: ['first.example.com'] });
+    return new Promise(resolve => { finish = () => resolve({ ok: true, json: async () => ({ sites: ['https://first.example.com/'] }) }); });
+  };
+  const pending = save.listeners.click();
+  assert.equal(save.disabled, true);
+  input.value = 'newer.example.com';
+  input.listeners.input();
+  finish();
+  await pending;
+  a.renderOverview(fixture({ sites: ['https://first.example.com/'] }));
+  assert.equal(sites.querySelector('.site-input'), input);
+  assert.equal(input.value, 'newer.example.com');
+  assert.equal(save.disabled, false);
+  assert.equal(a.elements.get('siteDraftHint').hidden, false);
+});
+
+test('site editor guards the one-to-twelve domain limit and has no empty report action', async () => {
+  const a = await app();
+  a.renderOverview(fixture());
+  const rows = a.elements.get('siteRows');
+  const add = a.elements.get('addSiteButton');
+  rows.querySelector('.site-remove').listeners.click();
+  assert.equal(a.elements.get('saveSitesButton').disabled, true);
+  assert.match(a.elements.get('siteDraftHint').textContent, /хотя бы один/);
+  for(let i = 0; i < 13; i++) add.listeners.click();
+  assert.equal(add.disabled, true);
+  assert.equal(rows.children.length, 12);
+  assert.equal(a.elements.get('downloadReportButton').hidden, true);
+  await a.elements.get('saveSitesButton').listeners.click();
+  assert.equal(a.calls.some(call => call.url === '/api/sites'), false);
 });

@@ -48,7 +48,7 @@ SOFTWARE.
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101315">
+  <meta name="theme-color" content="#151419">
   <title>Hot Watcher — управление подключением</title>
   <link rel="stylesheet" href="/assets/app.css">
   <script src="/assets/app.js" defer></script>
@@ -56,218 +56,590 @@ SOFTWARE.
 <body>
   <svg class="icon-sprite" aria-hidden="true" focusable="false">
     <symbol id="hw-icon-arrow" viewBox="0 0 24 24"><path d="M7 7h10v10" /><path d="M7 17 17 7" /></symbol>
-    <symbol id="hw-icon-route" viewBox="0 0 24 24"><path d="M9 5h8.5a1 1 0 010 7h-11a1 1 0 000 7H15" /><circle cx="18" cy="19" r="3" /><circle cx="6" cy="5" r="3" /></symbol>
     <symbol id="hw-icon-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></symbol>
     <symbol id="hw-icon-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" /></symbol>
     <symbol id="hw-icon-close" viewBox="0 0 24 24"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></symbol>
     <symbol id="hw-icon-warning" viewBox="0 0 24 24"><path d="M12 3 2 21h20z"/><path d="M12 9v4m0 4h.01"/></symbol>
-    <symbol id="hw-icon-unknown" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><path d="M9 9.5a3 2.5 0 016 0c0 2-2 2-3 3.5" /><path d="M12 17h.01" /></symbol>
-    <symbol id="hw-icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" /></symbol>
-    <symbol id="hw-icon-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" /></symbol>
-    <symbol id="hw-icon-key" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /><circle cx="16.5" cy="7.5" r=".5" fill="currentColor" /></symbol>
-    <symbol id="hw-icon-scan" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2" /><path d="M17 3h2a2 2 0 0 1 2 2v2" /><path d="M21 17v2a2 2 0 0 1-2 2h-2" /><path d="M7 21H5a2 2 0 0 1-2-2v-2" /><path d="M7 12h10" /></symbol>
     <symbol id="hw-icon-log-out" viewBox="0 0 24 24"><path d="m16 17 5-5-5-5" /><path d="M21 12H9" /><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /></symbol>
   </svg>
-  <div id="loginScreen" class="login-screen">
-    <div class="login-mark" aria-hidden="true"><span></span><span></span><span></span></div>
-    <div class="login-card">
-      <div class="eyebrow">HOT WATCHER · WEB UI</div>
-      <h1>Сеть под<br><em>контролем.</em></h1>
-      <p class="login-intro">Маршрут, ключи, XKeen и обновления под вашим контролем.</p>
+  <p id="sessionLoading" role="status">Открываю панель…</p>
+  <div id="loginScreen" class="login-screen" role="main" aria-labelledby="loginTitle" hidden>
+    <div class="panel login-card">
+      <h1 id="loginTitle">
+        <span class="brand-symbol" aria-hidden="true"><i></i><i></i><i></i></span>
+        Hot Watcher
+      </h1>
       <form id="loginForm">
         <label for="tokenInput">Токен доступа</label>
-        <input id="tokenInput" type="password" autocomplete="current-password" spellcheck="false" required placeholder="Вставьте токен">
-        <button type="submit" class="button primary full">Открыть панель <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-arrow"></use></svg></button>
+        <input id="tokenInput" type="password" autocomplete="current-password" spellcheck="false"
+               autocapitalize="none" aria-describedby="loginError" required>
+        <p id="loginError" class="form-error" role="alert" hidden></p>
+        <button id="loginButton" type="submit" class="button primary full">Войти</button>
       </form>
-      <p id="loginError" class="form-error" role="alert" hidden></p>
-      <p class="login-hint">Токен на роутере: <code>hotwatcher webui token</code></p>
+      <details class="login-help">
+        <summary>Где найти токен?</summary>
+        <p>Выполните в терминале роутера</p>
+        <code>/opt/sbin/hotwatcher webui token</code>
+      </details>
     </div>
-    <div class="login-foot">Приватная панель вашего роутера</div>
   </div>
 
   <div id="appScreen" class="app-shell" hidden>
     <aside class="sidebar">
       <a class="brand" href="#overview" aria-label="Hot Watcher — обзор">
         <span class="brand-symbol" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span>HOT<span>WATCHER</span><small>CONTROL PANEL</small></span>
+        Hot Watcher
       </a>
-      <div class="mobile-nav-header"><span class="mobile-brand">HOT<span>WATCHER</span></span><button id="mobileMenuButton" class="button secondary compact" type="button" aria-expanded="false" aria-controls="panelNavigation">Разделы</button></div>
+      <button id="mobileMenuButton" class="button secondary compact" type="button" aria-expanded="false" aria-controls="panelNavigation">
+        Разделы
+        <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
       <div id="panelNavigation" class="sidebar-navigation">
-      <nav aria-label="Разделы панели">
-        <a class="nav-link active" href="#overview"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect width="7" height="9" x="3" y="3" rx="1" /><rect width="7" height="5" x="14" y="3" rx="1" /><rect width="7" height="9" x="14" y="12" rx="1" /><rect width="7" height="5" x="3" y="16" rx="1" /></svg> Обзор</a>
-        <a class="nav-link" href="#keys"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /><circle cx="16.5" cy="7.5" r=".5" fill="currentColor" /></svg> Ключи</a>
-        <a class="nav-link" href="#url-test"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 7V5a2 2 0 0 1 2-2h2" /><path d="M17 3h2a2 2 0 0 1 2 2v2" /><path d="M21 17v2a2 2 0 0 1-2 2h-2" /><path d="M7 21H5a2 2 0 0 1-2-2v-2" /><path d="M7 12h10" /></svg> URL Test</a>
-        <a class="nav-link" href="#dns"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5V19A9 3 0 0 0 15 21.84" /><path d="M21 5V8" /><path d="M21 12L18 17H22L19 22" /><path d="M3 12A9 3 0 0 0 14.59 14.87" /></svg> DNS</a>
-        <a class="nav-link" href="#statuses"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect width="8" height="4" x="8" y="2" rx="1" ry="1" /><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /><path d="M12 11h4" /><path d="M12 16h4" /><path d="M8 11h.01" /><path d="M8 16h.01" /></svg> Статусы</a>
-        <a class="nav-link" href="#system"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m10.852 14.772-.383.923" /><path d="M13.148 14.772a3 3 0 1 0-2.296-5.544l-.383-.923" /><path d="m13.148 9.228.383-.923" /><path d="m13.53 15.696-.382-.924a3 3 0 1 1-2.296-5.544" /><path d="m14.772 10.852.923-.383" /><path d="m14.772 13.148.923.383" /><path d="M4.5 10H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-.5" /><path d="M4.5 14H4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2h-.5" /><path d="M6 18h.01" /><path d="M6 6h.01" /><path d="m9.228 10.852-.923-.383" /><path d="m9.228 13.148-.923.383" /></svg> Система</a>
-        <a class="nav-link" href="#updates"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 22V12" /><path d="m16 17 2 2 4-4" /><path d="M21 11.127V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.729l7 4a2 2 0 0 0 2 .001l1.32-.753" /><path d="M3.29 7 12 12l8.71-5" /><path d="m7.5 4.27 8.997 5.148" /></svg> Обновления</a>
-      </nav>
-      <div class="sidebar-bottom">
-        <div class="sidebar-presence"><span class="pulse-dot"></span> Локальная панель</div>
-        <button id="logoutButton" class="text-button">Выйти <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-log-out"></use></svg></button>
-      </div>
+        <nav aria-label="Разделы панели">
+          <a class="nav-link" href="#overview"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect width="7" height="9" x="3" y="3" rx="1" /><rect width="7" height="5" x="14" y="3" rx="1" /><rect width="7" height="9" x="14" y="12" rx="1" /><rect width="7" height="5" x="3" y="16" rx="1" /></svg> Обзор</a>
+          <a class="nav-link" href="#keys"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /><circle cx="16.5" cy="7.5" r=".5" fill="currentColor" /></svg> Ключи</a>
+          <a class="nav-link" href="#url-test"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 7V5a2 2 0 0 1 2-2h2" /><path d="M17 3h2a2 2 0 0 1 2 2v2" /><path d="M21 17v2a2 2 0 0 1-2 2h-2" /><path d="M7 21H5a2 2 0 0 1-2-2v-2" /><path d="M7 12h10" /></svg> URL Test</a>
+          <a class="nav-link" href="#dns"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5V19A9 3 0 0 0 15 21.84" /><path d="M21 5V8" /><path d="M21 12L18 17H22L19 22" /><path d="M3 12A9 3 0 0 0 14.59 14.87" /></svg> DNS</a>
+          <a class="nav-link" href="#statuses"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect width="8" height="4" x="8" y="2" rx="1" ry="1" /><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /><path d="M12 11h4" /><path d="M12 16h4" /><path d="M8 11h.01" /><path d="M8 16h.01" /></svg> Статусы</a>
+          <a class="nav-link" href="#system"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m10.852 14.772-.383.923" /><path d="M13.148 14.772a3 3 0 1 0-2.296-5.544l-.383-.923" /><path d="m13.148 9.228.383-.923" /><path d="m13.53 15.696-.382-.924a3 3 0 1 1-2.296-5.544" /><path d="m14.772 10.852.923-.383" /><path d="m14.772 13.148.923.383" /><path d="M4.5 10H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-.5" /><path d="M4.5 14H4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2h-.5" /><path d="M6 18h.01" /><path d="M6 6h.01" /><path d="m9.228 10.852-.923-.383" /><path d="m9.228 13.148-.923.383" /></svg> Система</a>
+          <a class="nav-link" href="#updates"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 22V12" /><path d="m16 17 2 2 4-4" /><path d="M21 11.127V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.729l7 4a2 2 0 0 0 2 .001l1.32-.753" /><path d="M3.29 7 12 12l8.71-5" /><path d="m7.5 4.27 8.997 5.148" /></svg> Обновления</a>
+        </nav>
+        <button id="logoutButton" type="button" class="text-button">
+          <svg class="ui-icon" aria-hidden="true"><use href="#hw-icon-log-out"></use></svg>
+          Выйти
+        </button>
       </div>
     </aside>
 
     <main class="content">
-      <header class="topbar">
-        <div id="pageCaption" class="topbar-caption">Обзор подключения</div>
-        <div class="topbar-right"><span id="xkeenTopStatus" class="top-status">XKeen: проверяю</span><span id="topStatus" class="top-status">Xray: проверяю</span><span id="versionLabel" class="version-pill">v—</span></div>
-      </header>
-
       <div class="page-content">
-        <div id="operationBanner" class="operation-banner" role="status" aria-live="polite" hidden><span id="operationIcon" class="operation-icon" aria-hidden="true"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-refresh"></use></svg></span><div><strong id="operationTitle">Операция</strong><p id="operationMessage">Выполняется…</p></div><button id="dismissBanner" class="icon-button" aria-label="Скрыть уведомление"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-close"></use></svg></button></div>
+        <header class="topbar">
+          <a class="service-status" href="#system" title="Открыть состояние служб">
+            <span id="xkeenTopStatus" class="top-status">XKeen: проверяю</span>
+            <span id="topStatus" class="top-status">Xray: проверяю</span>
+          </a>
+          <a id="versionLabel" href="#updates" title="Версия Hot Watcher и обновления">v—</a>
+        </header>
+        <div id="operationBanner" class="operation-banner" role="status" aria-live="polite" hidden>
+          <span id="operationIcon" aria-hidden="true"></span>
+          <div><strong id="operationTitle"></strong><p id="operationMessage"></p></div>
+          <button id="dismissBanner" type="button" class="icon-button" aria-label="Скрыть уведомление">
+            <svg class="ui-icon" aria-hidden="true"><use href="#hw-icon-close"></use></svg>
+          </button>
+        </div>
         <div id="page-overview" class="page" data-page="overview">
-        <section id="overview" class="section hero-section">
-          <div class="hero-copy">
-            <div class="eyebrow"><span class="eyebrow-line"></span> ОБЗОР СЕТИ</div>
-            <h1 tabindex="-1">Ваш маршрут.<br><em>Ваш выбор.</em></h1>
-            <p>Текущий ключ, доступность Xray и проверка нужных сайтов — без лишних действий и перезапусков.</p>
-            <div class="hero-actions">
-              <button id="syncButton" class="button primary">Синхронизировать ключи <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-refresh"></use></svg></button>
-              <button id="checkButton" class="button secondary">Проверить ключ</button>
-            </div>
+          <div class="section-heading">
+            <h1 tabindex="-1">Обзор подключения</h1>
           </div>
-          <div class="connection-card">
-            <div class="connection-top"><span>АКТИВНОЕ ПОДКЛЮЧЕНИЕ</span><span id="connectionBadge" class="status-badge neutral">Проверяю</span></div>
-            <div class="connection-orbit" aria-hidden="true"><span class="orbit o1"></span><span class="orbit o2"></span><span class="orbit-core"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-route"></use></svg></span></div>
-            <div class="connection-info"><small>ВЫБРАННЫЙ КЛЮЧ</small><strong id="selectedName">Загрузка…</strong><span id="selectedTag" class="mono muted">—</span><small id="selectedOrigin" hidden>АВАРИЙНАЯ ПОМЕТКА</small></div>
+          <div class="overview-layout">
+            <section id="overview" class="panel overview-route" aria-label="Ключ и подписка">
+              <h2 id="selectedName">Загрузка…</h2>
+              <span id="selectedTag" class="mono muted" hidden></span>
+              <div class="overview-status">
+                <span id="connectionBadge" class="status-badge neutral">Проверяю ключ</span>
+                <span id="selectedOrigin" class="status-badge warning" hidden>Аварийная пометка</span>
+              </div>
+              <a id="apiDetail" class="overview-warning" href="#system" hidden></a>
+              <div class="overview-check">
+                <button id="checkButton" class="button secondary" type="button" aria-describedby="checkEffect" disabled>Проверить ключ</button>
+                <small id="checkEffect"></small>
+              </div>
+              <div class="overview-sync">
+                <div class="overview-sync-title">
+                  <h3>Синхронизация</h3>
+                  <small id="syncMetric"></small>
+                </div>
+                <p id="syncDetail" class="detail-text">Загрузка расписания…</p>
+                <button id="syncButton" class="button primary" type="button">Синхронизировать ключи</button>
+              </div>
+            </section>
+            <nav class="overview-links" aria-label="Управление подключением">
+              <a href="#keys">
+                <span>Выбрать ключ</span>
+                <small><span id="keyMetric">—</span> в рабочем списке</small>
+                <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-arrow"></use></svg>
+              </a>
+              <a href="#url-test">
+                <span>URL Test</span>
+                <small id="testMetric">—</small>
+                <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-arrow"></use></svg>
+              </a>
+              <a href="#dns">
+                <span>Настроить DNS</span>
+                <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-arrow"></use></svg>
+              </a>
+              <a href="#statuses">
+                <span>Отчёт о состоянии</span>
+                <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-arrow"></use></svg>
+              </a>
+            </nav>
           </div>
-        </section>
-
-        <section class="metrics" aria-label="Показатели">
-          <div class="metric"><div class="metric-head">Xray API <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-activity"></use></svg></div><strong id="apiMetric">—</strong><small id="apiDetail">Проверка соединения</small></div>
-          <div class="metric"><div class="metric-head">Ключи <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-key"></use></svg></div><strong id="keyMetric">—</strong><small>Применены в текущем списке</small></div>
-          <div class="metric"><div class="metric-head">URL Test <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-scan"></use></svg></div><strong id="testMetric">—</strong><small id="testDetail">Обязательных сайтов</small></div>
-          <div class="metric"><div class="metric-head">Синхронизация <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-refresh"></use></svg></div><strong id="syncMetric">—</strong><small id="syncDetail">Последняя проверка</small></div>
-        </section>
-        <div class="overview-links"><a href="#keys">Управлять ключами <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-arrow"></use></svg></a><a href="#dns">Настроить DNS <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-arrow"></use></svg></a><a href="#system">Состояние XKeen <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-arrow"></use></svg></a><a href="#updates">Проверить обновления <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-arrow"></use></svg></a></div>
         </div>
 
         <div id="page-keys" class="page" data-page="keys" hidden>
-        <section id="keys" class="section panel-section">
-          <div class="section-heading"><div><h1 tabindex="-1">Ваши подключения</h1><p>Выбор сразу переключает и закрепляет ключ без ожидания URL Test. Фоновый URL Test может заменить его при подтверждённой ошибке, если включён.</p></div><span id="keyCount" class="section-count">0 КЛЮЧЕЙ</span></div>
-          <div class="mode-card panel"><div><span class="eyebrow">РЕЖИМ ВЫБОРА</span><h3 id="modeTitle">Автоматический</h3><p id="modeSelectedKey" hidden></p><p id="modeDescription">Загрузка состояния…</p><label class="probe-mode-label" for="pinnedURLMonitor"><input id="pinnedURLMonitor" type="checkbox"><span>Проверять закреплённый ключ в фоне</span></label></div><div class="mode-actions"><button id="pinSelectedButton" class="button secondary compact">Закрепить текущий</button><button id="autoButton" class="button primary compact">Включить автовыбор</button></div></div>
-          <ul id="keysWarning" class="warning-list" aria-label="Состояние синхронизации" hidden></ul>
-          <div class="panel emergency-panel">
-            <div class="panel-head"><div><strong>Аварийный ключ</strong><span id="emergencyCurrent">Загрузка…</span></div><button id="forgetEmergencyButton" class="button secondary compact danger" type="button" aria-describedby="emergencyHint" hidden>Удалить аварийный ключ</button></div>
-            <p id="emergencyHint" class="emergency-hint" hidden></p>
-            <details class="emergency-import">
-              <summary>Добавить или заменить аварийный ключ</summary>
-              <p>Панель проверит конфигурацию Xray, применит и закрепит ключ. При ошибке URL Test аварийное применение всё равно возможно.</p>
-              <label for="emergencyInput">VLESS URI</label>
-              <textarea id="emergencyInput" rows="3" spellcheck="false" autocomplete="off" placeholder="vless://…"></textarea>
-              <div class="emergency-actions"><button id="emergencyButton" class="button primary compact" type="button">Применить аварийный ключ</button></div>
-            </details>
-          </div>
-          <div class="table-card">
-            <div class="table-toolbar"><div><strong>Список ключей</strong><span id="keysNote">Из сохранённого состояния</span></div><input id="keySearch" class="search-input" type="search" placeholder="Найти ключ…" aria-label="Поиск ключа"></div>
-            <p id="keyOrderHint" class="key-order-hint">Автовыбор проверяет ключи от 100 до 0. При равенстве порядок определяется полным названием по возрастанию.</p>
-            <div class="key-bulk-controls" aria-label="Массовое изменение приоритетов">
-              <label class="key-selection-control"><input id="selectVisibleKeys" type="checkbox"> Выделить все найденные</label>
-              <span id="keySelectionCount" class="key-selection-count">Выделено 0</span>
-              <div class="key-bulk-assignment">
-                <label for="bulkKeyPriority">Приоритет</label><input id="bulkKeyPriority" class="key-priority-input" type="number" min="0" max="100" step="1" inputmode="numeric" value="0">
-                <button id="applyBulkKeyPriority" type="button" class="button secondary compact" disabled>Назначить выделенным</button>
+          <section id="keys" class="section">
+            <div class="section-heading">
+              <h1 tabindex="-1">Ключи</h1>
+              <span id="keyCount" class="muted" role="status"></span>
+            </div>
+            <ul id="keysWarning" class="warning-list" aria-label="Состояние синхронизации" hidden></ul>
+
+            <div class="panel key-mode">
+              <div class="key-mode-header">
+                <div class="key-mode-current">
+                  <h2 id="modeSelectedKey" hidden></h2>
+                  <span id="modeTitle">Загрузка…</span>
+                </div>
+                <div class="key-mode-actions">
+                  <button id="pinSelectedButton" class="button secondary compact" disabled>Закрепить</button>
+                  <button id="autoButton" class="button primary compact" disabled>Включить автовыбор</button>
+                </div>
               </div>
-              <button id="saveKeyPriorities" type="button" class="button primary compact" disabled>Сохранить изменения</button>
-              <span id="keyPriorityFeedback" class="key-priority-feedback" role="status"></span>
+              <label class="probe-mode-label" for="pinnedURLMonitor">
+                <input id="pinnedURLMonitor" type="checkbox" aria-describedby="modeDescription">
+                <span>Проверять ключ в фоне через URL Test</span>
+              </label>
+              <p id="modeDescription" class="detail-text"></p>
+              <details class="emergency-import">
+                <summary><span id="emergencyCurrent">Аварийный ключ</span></summary>
+                <div class="key-emergency-current">
+                  <p id="emergencyHint" class="detail-text" hidden></p>
+                  <button id="forgetEmergencyButton" class="button secondary compact" type="button" aria-describedby="emergencyHint" hidden>Удалить аварийный ключ</button>
+                </div>
+                <label for="emergencyInput" class="field-label">Ссылка VLESS</label>
+                <textarea id="emergencyInput" rows="3" spellcheck="false" autocomplete="off" placeholder="vless://…" aria-describedby="emergencyWarning"></textarea>
+                <p id="emergencyWarning" class="detail-text">После проверки конфигурации Xray ключ закрепится даже при ошибке URL Test.</p>
+                <button id="emergencyButton" class="button secondary compact" type="button">Применить аварийный ключ</button>
+              </details>
             </div>
-            <div class="table-scroll" id="keyTable" tabindex="0" role="region" aria-label="Таблица ключей" aria-describedby="keyOrderHint">
-              <table role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">КЛЮЧ</th><th scope="col" role="columnheader">СОСТОЯНИЕ</th><th scope="col" role="columnheader">ПРОВЕРКА</th><th scope="col" role="columnheader">ПРИОРИТЕТ</th><th scope="col" role="columnheader" class="actions-col">ДЕЙСТВИЯ</th></tr></thead>
-              <tbody id="keysBody" role="rowgroup"></tbody></table>
+
+            <div class="key-toolbar">
+              <input id="keySearch" type="search" autocomplete="off" spellcheck="false" placeholder="Поиск по имени или тегу" aria-label="Поиск по имени или тегу ключа">
+              <p id="keysNote" class="detail-text"></p>
             </div>
-            <div id="keysEmpty" class="empty-state" hidden><p id="keysEmptyText">Список ключей пуст.</p><button id="clearKeySearch" type="button" class="button secondary compact" hidden>Очистить поиск</button></div>
-          </div>
-        </section>
+            <div id="keyInventory" hidden>
+              <div class="key-bulk-controls" role="group" aria-label="Массовое изменение приоритетов">
+                <label class="key-selection-control">
+                  <input id="selectVisibleKeys" type="checkbox"> Все найденные
+                </label>
+                <span id="keySelectionCount" class="muted" role="status" hidden></span>
+                <div id="keyBulkAssignment" class="key-bulk-assignment" hidden>
+                  <label for="bulkKeyPriority">Приоритет</label>
+                  <input id="bulkKeyPriority" class="key-priority-input" type="number" min="0" max="100" step="1" inputmode="numeric" value="0" aria-describedby="keyOrderHint">
+                  <button id="applyBulkKeyPriority" type="button" class="button secondary compact" disabled>Назначить</button>
+                </div>
+                <button id="saveKeyPriorities" type="button" class="button secondary compact" disabled>Сохранить изменения</button>
+                <span id="keyPriorityFeedback" role="status"></span>
+              </div>
+              <div id="keyTable" role="region" aria-label="Таблица ключей" aria-describedby="keyOrderHint">
+                <table role="table">
+                  <thead role="rowgroup">
+                    <tr role="row">
+                      <th scope="col" role="columnheader">Ключ</th>
+                      <th scope="col" role="columnheader">Состояние</th>
+                      <th scope="col" role="columnheader">Проверка</th>
+                      <th scope="col" role="columnheader">Приоритет</th>
+                      <th scope="col" role="columnheader" class="actions-col">Действия</th>
+                    </tr>
+                  </thead>
+                  <tbody id="keysBody" role="rowgroup"></tbody>
+                </table>
+                <button id="showMoreKeys" class="text-button" type="button" hidden>Показать ещё</button>
+              </div>
+              <details class="key-rules">
+                <summary>Как выбирается ключ</summary>
+                <p id="keyOrderHint" class="detail-text">Автовыбор проверяет ключи от приоритета 100 до 0. При равном приоритете сначала проверяется первый по алфавиту ключ.</p>
+                <p class="detail-text">Ручной выбор сразу переключает новые соединения и закрепляет ключ без ожидания URL Test.</p>
+              </details>
+            </div>
+            <div id="keysEmpty" class="empty-state" hidden>
+              <p id="keysEmptyText"></p>
+              <button id="clearKeySearch" type="button" class="button secondary compact" hidden>Очистить поиск</button>
+              <a id="keySyncLink" class="button secondary compact" href="#overview" hidden>К синхронизации</a>
+            </div>
+          </section>
         </div>
 
         <div id="page-url-test" class="page" data-page="url-test" hidden>
-        <section id="url-test" class="section panel-section">
-          <div class="section-heading"><div><h1 tabindex="-1">URL Test</h1><p>Проверяет HTTPS через указанный ключ из самого роутера. Доступность сайтов на устройствах в сети, их DNS и перехват трафика XKeen эта проверка не подтверждает.</p></div><button id="testSelectedButton" class="button secondary">Проверить выбранный ключ <svg class="ui-icon" aria-hidden="true" focusable="false"><use href="#hw-icon-arrow"></use></svg></button></div>
-          <div class="panel probe-mode-panel"><label class="probe-mode-label" for="urlMonitorEnabled"><input id="urlMonitorEnabled" type="checkbox"><span><strong>Фоновый URL Test каждые 15 секунд</strong><small>Сайты проверяются по очереди. После сбоя двух сайтов проверяется замена, в том числе для закреплённого ключа. Сбой одного сайта ключ не меняет.</small></span></label><p class="site-footnote">Все проверки используют работающий Xray. Дополнительное ядро не запускается. Во время общей операции проверка ждёт; проверки не накладываются друг на друга.</p><p id="urlMonitorState" class="site-footnote" role="status">Загрузка состояния…</p><div id="urlMonitorResults" class="result-list"></div></div>
-          <div class="url-grid">
-            <div class="panel site-panel">
-              <div class="panel-head"><div><strong>Обязательные сайты</strong><span>Изменения действуют сразу после сохранения</span></div><span id="siteCount" class="mini-count">0 / 12</span></div>
-              <div id="siteRows" class="site-rows"></div>
-              <div class="site-actions"><button id="addSiteButton" class="text-button add-site">＋ Добавить сайт</button><button id="saveSitesButton" class="button primary compact">Сохранить список</button></div>
-              <p class="site-footnote">От 1 до 12 публичных HTTPS-доменов. Сайт должен вернуть успешный HTTP-ответ.</p>
+          <section id="url-test" class="section">
+            <div class="section-heading">
+              <h1 tabindex="-1">URL Test</h1>
+              <button id="testSelectedButton" class="button primary" type="button">Проверить выбранный ключ</button>
             </div>
-            <div class="panel result-panel"><div class="panel-head"><div><strong>Отчёт URL Test</strong><span id="resultTime">Результата ещё нет</span></div><span id="resultBadge" class="status-badge neutral">—</span></div><p id="resultSummary" class="site-footnote">Запустите проверку, чтобы увидеть доступность каждого сайта.</p><div id="resultList" class="result-list"><div class="result-placeholder">Запустите URL Test, чтобы увидеть результат по каждому сайту.</div></div><button id="downloadReportButton" class="text-button" type="button" disabled>Скачать отчёт .txt</button></div>
-          </div>
-        </section>
+            <div class="url-grid">
+              <div class="url-checks">
+                <section class="panel result-panel">
+                  <div class="panel-head">
+                    <h2>Результаты проверки</h2>
+                    <span id="resultBadge" role="status" hidden></span>
+                  </div>
+                  <div class="result-meta">
+                    <span id="resultKey" class="mono" hidden></span>
+                    <span id="resultTime" hidden></span>
+                  </div>
+                  <div id="resultSummary" class="result-summary">Загрузка результатов…</div>
+                  <div id="resultList" class="result-list"></div>
+                  <button id="downloadReportButton" class="text-button" type="button" hidden disabled>Скачать отчёт (.txt)</button>
+                </section>
+                <section class="panel probe-mode-panel" aria-label="Фоновая проверка">
+                  <label class="probe-mode-label" for="urlMonitorEnabled">
+                    <input id="urlMonitorEnabled" type="checkbox" aria-describedby="urlMonitorHint">
+                    <strong>Фоновая проверка каждые 15 секунд</strong>
+                  </label>
+                  <p id="urlMonitorHint" class="detail-text">Если два сайта не отвечают, Hot Watcher может заменить даже закреплённый ключ.</p>
+                  <div id="urlMonitorState" class="monitor-state" role="status" hidden></div>
+                  <details id="urlMonitorDetails" hidden>
+                    <summary>Проверенные ключи</summary>
+                    <div id="urlMonitorResults"></div>
+                  </details>
+                </section>
+              </div>
+              <section class="panel site-panel">
+                <div class="panel-head">
+                  <h2>Обязательные сайты</h2>
+                  <span id="siteCount"></span>
+                </div>
+                <div id="siteRows" class="site-rows"></div>
+                <div class="site-actions">
+                  <button id="addSiteButton" class="text-button" type="button">Добавить сайт</button>
+                  <button id="saveSitesButton" class="button secondary compact" type="button" disabled>Сохранить список</button>
+                </div>
+                <p id="siteDraftHint" class="site-footnote" hidden></p>
+              </section>
+            </div>
+          </section>
         </div>
 
         <div id="page-dns" class="page" data-page="dns" hidden>
-        <section class="section panel-section">
-          <div class="section-heading"><div><h1 tabindex="-1">DNS Xray</h1><p>Состояние встроенного DNS Xray, проверки DoH и управление автоматическим режимом. Настройки DNS Windows и Keenetic здесь не меняются.</p></div><button id="refreshDNSButton" class="button secondary compact">Обновить статус</button></div>
-          <div class="dns-grid">
-            <div class="panel"><div class="panel-head"><div><strong>Текущая конфигурация</strong><span id="dnsConfigFile">Загрузка…</span></div><span id="dnsBadge" class="status-badge neutral">—</span></div><p id="dnsServers" class="detail-text">Серверы: —</p><p id="dnsAppliedProviders" class="detail-text">Выбраны проверкой: —</p><p id="dnsParallel" class="detail-text">Параллельные запросы: —</p><p id="dnsNote" class="detail-text">—</p><p class="site-footnote">DNS auto хранится в отдельном фрагменте Xray; исходный <code>02_dns.json</code> может по-прежнему содержать только комментарий. Путь выше показывает файл с применёнными настройками.</p></div>
-            <div class="panel"><div class="panel-head"><div><strong>Каталог DNS и выбор адресов</strong><span>Все адреса со скриншотов</span></div></div><p class="detail-text">Редактируйте строки: адрес без <code>#</code> участвует в проверке, строка с <code>#</code> исключена. Поддерживаются только перечисленные IP-адресные DoH. Другие адреса сохранены здесь для справки и при попытке включения получат конкретную причину отказа. Список пользовательских адресов не принимается из соображений безопасности. Яндекс по умолчанию исключён.</p><label class="field-label" for="dnsCatalogText">Список DNS (один адрес на строку)</label><textarea id="dnsCatalogText" class="dns-catalog-text" spellcheck="false" aria-describedby="dnsCatalogInfo"></textarea><p id="dnsCatalogInfo" class="site-footnote">Загрузка каталога…</p><label class="dns-option"><input id="dnsAutoSelect" type="checkbox" checked><span>Автоматически выбрать несколько лучших по проверке DNS</span></label><p class="detail-text">HotWatcher проверяет реальные DNS-ответы и задержку выбранных IP DoH и записывает до трёх самых быстрых доступных. После записи проверьте <code>xkeen -xtest</code> и в удобное время вручную выполните <code>xkeen -restart</code>. Панель не перезапускает Xray.</p><div class="tool-actions"><button id="dnsOnButton" class="button primary compact">Проверить и включить DNS auto</button><button id="dnsOffButton" class="button secondary compact">Откатить DNS auto</button></div></div>
+          <div class="section-heading">
+            <h1 tabindex="-1">DNS Xray</h1>
+            <button id="refreshDNSButton" class="button secondary" type="button">Обновить статус</button>
           </div>
-          <div class="panel tool-panel"><div class="panel-head"><div><strong>Проверки</strong><span>Проверка выбранных DoH-провайдеров и DNS-маршрута</span></div></div><div class="tool-actions"><button id="dnsTestButton" class="button secondary compact">Проверить выбранные DNS</button><button id="dnsVerifyButton" class="button secondary compact">Проверить DNS-маршруты</button></div><div id="dnsResult" class="tool-result" role="status">Результатов проверки пока нет.</div><p class="site-footnote">Проверка измеряет время получения настоящих DNS-ответов с роутера. В режиме https+local DNS через выбранный VLESS неприменим. Проверка во временном Xray не подтверждает загрузку изменённого файла работающим процессом.</p></div>
-        </section>
+
+          <div class="dns-grid">
+            <section class="panel dns-selection">
+              <h2>Серверы DoH</h2>
+              <p id="dnsCatalogInfo" class="detail-text">Загрузка каталога…</p>
+              <div id="dnsChoices" class="dns-choices" role="group" aria-label="Серверы для проверки"></div>
+              <details id="dnsEditor" class="dns-editor">
+                <summary>Редактировать каталог вручную</summary>
+                <label for="dnsCatalogText" class="field-label">Адреса без # участвуют в проверке</label>
+                <textarea id="dnsCatalogText" class="dns-catalog-text" spellcheck="false" wrap="off"
+                  autocomplete="off" autocapitalize="none" rows="10" disabled></textarea>
+              </details>
+              <label class="dns-ranking">
+                <input id="dnsAutoSelect" type="checkbox" checked disabled>
+                Выбирать до трёх самых быстрых серверов
+              </label>
+              <p class="site-footnote">DNS auto меняет только файл Xray, если ответили хотя бы два сервера. Каждый из них может видеть запрошенные домены.</p>
+              <div class="tool-actions">
+                <button id="dnsOnButton" class="button primary" type="button" disabled>Проверить и включить DNS auto</button>
+                <button id="dnsTestButton" class="button secondary" type="button" disabled>Проверить DoH</button>
+              </div>
+            </section>
+
+            <section class="panel dns-current">
+              <h2>Конфигурация на диске</h2>
+              <p id="dnsBadge" class="status-badge neutral">Проверяю…</p>
+              <dl>
+                <div>
+                  <dt>Файл Xray</dt>
+                  <dd id="dnsConfigFile" class="mono">—</dd>
+                </div>
+                <div>
+                  <dt>Серверы</dt>
+                  <dd id="dnsServers" class="mono">—</dd>
+                </div>
+                <div id="dnsApplied" hidden>
+                  <dt>Выбраны по результатам проверки</dt>
+                  <dd id="dnsAppliedProviders" class="mono"></dd>
+                </div>
+                <div>
+                  <dt>Параллельные запросы</dt>
+                  <dd id="dnsParallel">—</dd>
+                </div>
+              </dl>
+              <p id="dnsNote" class="detail-text" hidden></p>
+              <div class="tool-actions">
+                <button id="dnsVerifyButton" class="button secondary" type="button">Проверить файл и API</button>
+                <button id="dnsOffButton" class="button secondary" type="button" disabled hidden>Откатить DNS auto</button>
+              </div>
+              <p class="site-footnote">После записи или отката проверьте файл командой <code>xkeen -xtest</code>. Если ошибок нет, выполните <code>xkeen -restart</code> вручную. Соединения прервутся.</p>
+            </section>
+            <section id="dnsResult" class="panel dns-result" role="status" hidden></section>
+          </div>
         </div>
 
         <div id="page-statuses" class="page" data-page="statuses" hidden>
-        <section class="section panel-section">
-          <div class="section-heading"><div><h1 tabindex="-1">Отчёт о состоянии</h1><p>Чек-лист DNS и перехвата LAN, процессов, версий, выбранного ключа, маршрутов и журналов.</p></div></div>
-          <div class="panel status-report-intro">
-            <div><strong>Диагностика без SSH</strong><p>Сбор читает состояние роутера и проверяет DNS короткими запросами. Дополнительный Xray и проверка xkeen -xtest не запускаются. Проверки с роутера не подтверждают доступность сайтов на устройствах LAN.</p></div>
-            <button id="generateStatusReportButton" class="button primary" type="button">Собрать отчёт</button>
-          </div>
-          <p class="site-footnote">Адреса, UUID, токены и другие секреты скрываются в отчёте. Перед отправкой файла третьим лицам просмотрите его: имена процессов и фрагменты журналов могут содержать личные данные.</p>
-          <div id="statusReportState" class="system-diagnosis" role="status">Отчёт ещё не собран. Нажмите «Собрать отчёт».</div>
-          <div id="statusReportActions" class="tool-actions" hidden><button id="downloadStatusTextButton" class="button secondary compact" type="button">Скачать .txt</button><button id="downloadStatusJSONButton" class="button secondary compact" type="button">Скачать .json</button></div>
-          <div id="statusReportChecklist" class="status-report-checklist" hidden></div>
-          <details id="statusReportDetails" class="status-report-details" hidden><summary>Полный диагностический отчёт и журналы</summary><div id="statusReportSections" class="status-report-sections"></div></details>
-        </section>
+          <section class="section">
+            <div class="section-heading">
+              <h1 tabindex="-1">Отчёт о состоянии</h1>
+              <button id="generateStatusReportButton" class="button primary" type="button">Собрать отчёт</button>
+            </div>
+            <div class="panel status-report-overview">
+              <div id="statusReportIntro">
+                <h2>Диагностика роутера</h2>
+                <p>Hot Watcher проверит службы, версии, выбранный ключ, DNS и перехват трафика LAN. Доступ к сайтам с компьютера или телефона нужно проверить отдельно.</p>
+                <details>
+                  <summary>Как проходит проверка</summary>
+                  <p>Hot Watcher отправляет короткие DNS-запросы, собирает маршруты и журналы. Второй процесс Xray и <code>xkeen -xtest</code> не запускаются.</p>
+                </details>
+              </div>
+              <p id="statusReportState" role="status"></p>
+              <div id="statusReportActions" hidden>
+                <div class="status-downloads">
+                  <button id="downloadStatusTextButton" class="button secondary compact" type="button">Скачать .txt</button>
+                  <button id="downloadStatusJSONButton" class="button secondary compact" type="button">Скачать .json</button>
+                </div>
+                <p class="site-footnote">Перед отправкой проверьте файл. Адреса, UUID и токены скрыты, но имена процессов и журналы могут содержать личные данные.</p>
+              </div>
+            </div>
+            <div id="statusReportChecklist" class="status-report-checklist" hidden></div>
+            <details id="statusReportDetails" class="status-report-details" hidden>
+              <summary>Полный отчёт и журналы</summary>
+              <div id="statusReportSections" class="status-report-sections"></div>
+            </details>
+          </section>
         </div>
 
         <div id="page-system" class="page" data-page="system" hidden>
-        <section id="system" class="section system-section">
-          <div class="section-heading"><div><h1 tabindex="-1">XKeen и Xray</h1><p>Статус службы, последние события и восстановление.</p></div><button id="refreshSystemButton" class="button secondary compact">Обновить статус</button></div>
-          <div id="systemDiagnosis" class="system-diagnosis" role="status">Проверяю состояние Xray…</div>
-          <div class="activity-panel" role="region" aria-label="Операции Hot Watcher"><div class="activity-main"><div><span class="eyebrow">HOT WATCHER · ОПЕРАЦИЯ</span><strong id="activityState">Проверяю…</strong><p id="activityMessage">Загружаю состояние задач.</p><p id="activityWebJob" class="activity-web-job" hidden></p></div><span id="activityElapsed" class="activity-elapsed">—</span></div><div class="activity-controls"><span>Текущая операция может завершиться перед паузой. Xray не останавливается.</span><div><button id="stopActivityButton" class="button secondary compact" disabled>Остановить фоновые задачи</button><button id="resumeActivityButton" class="button secondary compact" hidden>Возобновить фоновые задачи</button></div></div></div>
-<div class="system-grid"><div class="system-card"><span>XKEEN · КОМАНДА</span><strong id="xkeenState">Проверяю…</strong><p id="xkeenChecked">Команда xkeen -status</p></div><div class="system-card"><span>КОНФИГУРАЦИЯ · ФАЙЛ</span><strong id="configState">—</strong><p id="configDetail">Сверка файлов</p></div><div class="system-card"><span>ВОССТАНОВЛЕНИЕ</span><strong id="recoveryState">—</strong><p id="recoveryDetail">Проверка журнала</p><div class="tool-actions" id="recoveryActions" hidden><button id="recoverButton" class="button secondary compact" type="button">Завершить операцию</button><button id="abortButton" class="button secondary compact" type="button">Откатить операцию</button></div></div></div>
-          <div class="panel tool-panel"><div class="panel-head"><div><strong>Перехват трафика LAN</strong><span>Правила XKeen и накопительные счётчики</span></div></div><p id="lanChecked">Нажмите «Обновить статус» для проверки правил.</p><div class="system-grid"><div class="system-card"><span>IPv4 TCP · REDIRECT</span><strong id="lanTCPState">Нет данных</strong><p id="lanTCPDetail">—</p></div><div class="system-card"><span>IPv4 UDP · TPROXY</span><strong id="lanUDPState">Нет данных</strong><p id="lanUDPDetail">—</p></div></div><details><summary>Правила IPv6</summary><div class="system-grid"><div class="system-card"><span>IPv6 TCP · REDIRECT</span><strong id="lanIPv6TCPState">Нет данных</strong><p id="lanIPv6TCPDetail">—</p></div><div class="system-card"><span>IPv6 UDP · TPROXY</span><strong id="lanIPv6UDPState">Нет данных</strong><p id="lanIPv6UDPDetail">—</p></div></div></details><div class="tool-actions"><button id="repairLANButton" class="button secondary compact" type="button" disabled>Восстановить правила XKeen</button></div><p class="site-footnote">Кнопка доступна только при подтверждённом отсутствии правил и работающем Xray. Она запускает восстановление по вашему нажатию, после чего повторно проверяет правила. Применение netfilter может кратко прервать соединения. Если Xray завершится во время действия, XKeen может запустить его снова. Если восстановление не удалось, соберите отчёт на вкладке «Статусы».</p></div>
-          <div class="tool-actions system-primary-actions"><button id="startupCheckButton" class="button secondary compact">Проверить условия запуска</button><button id="doctorButton" class="button secondary compact">Проверить API</button></div>
-          <div id="systemResult" class="tool-result" role="status" hidden></div>
-          <details class="system-details"><summary>Вывод команды и журналы</summary><div class="log-grid"><div class="panel log-panel"><div class="panel-head"><div><strong>Вывод xkeen -status</strong><span>Сообщение скрипта, не проверка трафика</span></div></div><pre id="xkeenStatusText">Загрузка…</pre></div><div class="panel log-panel"><div class="panel-head"><div><strong>Команды запуска XKeen</strong><span>xkeen-detached.log · только история start/stop</span></div></div><pre id="xkeenLogText">Загрузка…</pre></div><div class="panel log-panel"><div class="panel-head"><div><strong>Ошибки Xray</strong><span id="xrayLogDetail">Путь из конфигурации Xray</span></div></div><pre id="xrayLogText">Загрузка…</pre></div><div class="panel log-panel"><div class="panel-head"><div><strong>Доступ Xray</strong><span id="xrayAccessLogDetail">Путь из конфигурации Xray</span></div></div><pre id="xrayAccessLogText">Загрузка…</pre></div></div></details>
-          <details class="system-details"><summary>Обслуживание и настройки</summary>
-          <div class="panel system-hint"><strong>Синхронизация без VPN</strong><p>Если VPN мешает загрузке подписки, выполните <code>hotwatcher hard-sync</code> в терминале роутера. Команда временно останавливает XKeen и восстанавливает его после загрузки.</p></div>
-<div class="panel tool-panel"><div class="panel-head"><div><strong>Диагностика и обслуживание</strong><span>Команды Hot Watcher для проверки и восстановления</span></div></div><div class="tool-actions"><button id="doctorNetworkButton" class="button secondary compact">Диагностика сети</button><button id="planButton" class="button secondary compact">План подписки</button><button id="keysCheckButton" class="button secondary compact">Измерить ключи</button><button id="adoptButton" class="button secondary compact">Первое подключение</button><button id="reconcileButton" class="button secondary compact">Согласовать Xray</button><button id="gcButton" class="button secondary compact">Очистить старые ключи</button></div></div>
-          <div class="panel tool-panel">
-            <div class="panel-head"><div><strong>Автосинхронизация подписки</strong><span id="holdState">Загрузка расписания…</span></div></div>
-            <form id="subscriptionScheduleForm">
-              <label class="field-label" for="subscriptionInterval">Интервал в минутах</label>
-              <div class="tool-actions subscription-schedule-actions">
-                <input id="subscriptionInterval" class="tool-input" type="number" inputmode="numeric" min="0" step="1" required aria-describedby="subscriptionIntervalHint">
-                <button id="saveSubscriptionInterval" class="button secondary compact" type="submit">Сохранить интервал</button>
+          <section id="system" class="section system-section">
+            <div class="section-heading">
+              <h1 tabindex="-1">XKeen и Xray</h1>
+              <button id="refreshSystemButton" class="button primary">Обновить статус</button>
+            </div>
+            <div id="systemDiagnosis" class="system-diagnosis" role="status">Проверяю состояние Xray…</div>
+            <ul id="warningList" class="warning-list" aria-label="Предупреждения" hidden></ul>
+
+            <section class="panel system-health" aria-label="Состояние системы">
+              <div class="system-row">
+                <h2><code>xkeen -status</code></h2>
+                <strong id="xkeenState">Проверяю…</strong>
+                <span id="xkeenChecked" class="detail-text"></span>
               </div>
-              <p id="subscriptionIntervalHint" class="site-footnote">0 выключает обновление по расписанию. Ручная синхронизация остаётся доступна.</p>
-              <p id="subscriptionScheduleFeedback" class="site-footnote" role="status" hidden></p>
-            </form>
-            <div class="tool-actions"><button id="holdOnButton" class="button secondary compact">Приостановить синхронизацию</button><button id="holdOffButton" class="button secondary compact">Снять паузу</button></div>
-            <p class="site-footnote">Пауза приостанавливает ручную и автоматическую синхронизацию, а также очистку старых ключей.</p>
-          </div>
-          <div class="panel tool-panel"><div class="panel-head"><div><strong>Адрес подписки</strong><span>Новый адрес не отображается после сохранения</span></div></div><label class="field-label" for="subscriptionURL">HTTPS URL подписки</label><input id="subscriptionURL" class="tool-input" type="password" autocomplete="off" spellcheck="false" placeholder="https://…"><div class="tool-actions"><button id="saveSubscriptionButton" class="button secondary compact">Сохранить адрес</button><button id="migrateSubscriptionButton" class="button secondary compact">Перенести старый адрес</button></div><p class="site-footnote">Перенос читает старый приватный <code>subscription.url</code> и сохраняет его в API-фрагменте Xray.</p></div>
-          <div class="panel tool-panel"><div class="panel-head"><div><strong>Токен WebUI</strong><span>Смена токена завершит все сеансы</span></div></div><label class="field-label" for="currentToken">Текущий токен</label><input id="currentToken" class="tool-input" type="password" autocomplete="current-password"><label class="field-label" for="newToken">Новый токен, 16–128 символов</label><input id="newToken" class="tool-input" type="password" autocomplete="new-password"><div class="tool-actions"><button id="changeTokenButton" class="button secondary compact">Сменить токен</button></div></div>
-          </details>
-          <div id="warningList" class="warning-list" hidden></div>
-        </section>
+              <div class="system-row">
+                <h2>Файл ключей</h2>
+                <strong id="configState">Проверяю…</strong>
+                <span id="configDetail" class="detail-text" hidden>Выполните <code>hotwatcher status</code> на роутере.</span>
+              </div>
+              <div id="recoveryRow" class="system-row" hidden>
+                <h2>Восстановление</h2>
+                <div>
+                  <strong id="recoveryState"></strong>
+                  <p id="recoveryDetail" class="detail-text"></p>
+                </div>
+                <div id="recoveryActions" class="tool-actions" hidden>
+                  <button id="recoverButton" class="button secondary compact">Завершить операцию</button>
+                  <button id="abortButton" class="button secondary compact">Откатить операцию</button>
+                </div>
+              </div>
+              <div class="system-row">
+                <h2>Операция</h2>
+                <div>
+                  <strong id="activityState">Проверяю…</strong>
+                  <span id="activityElapsed" class="detail-text" hidden></span>
+                  <p id="activityMessage" class="detail-text" hidden></p>
+                  <p id="activityWebJob" class="detail-text" hidden></p>
+                </div>
+                <div>
+                  <button id="stopActivityButton" class="button secondary compact" aria-describedby="activityHint" disabled>Остановить фоновые задачи</button>
+                  <button id="resumeActivityButton" class="button secondary compact" hidden>Возобновить фоновые задачи</button>
+                </div>
+              </div>
+              <p id="activityHint" class="site-footnote"></p>
+              <div class="tool-actions">
+                <button id="startupCheckButton" class="button secondary compact">Проверить условия запуска</button>
+                <button id="doctorButton" class="button secondary compact">Проверить API</button>
+                <button id="doctorNetworkButton" class="button secondary compact">Проверить сеть</button>
+              </div>
+            </section>
+
+            <div id="systemResult" class="tool-result" role="status" tabindex="0" aria-label="Результат операции" hidden></div>
+
+            <section class="system-lan">
+              <h2>Перехват трафика LAN</h2>
+              <p id="lanChecked" class="detail-text">Обновите статус, чтобы проверить правила XKeen.</p>
+              <div class="system-row">
+                <h3>IPv4 TCP <span>REDIRECT</span></h3>
+                <strong id="lanTCPState">Нет данных</strong>
+                <span id="lanTCPDetail" class="detail-text"></span>
+              </div>
+              <div class="system-row">
+                <h3>IPv4 UDP <span>TPROXY</span></h3>
+                <strong id="lanUDPState">Нет данных</strong>
+                <span id="lanUDPDetail" class="detail-text"></span>
+              </div>
+              <details class="system-ipv6">
+                <summary>Правила IPv6 <span id="lanIPv6Warning" hidden>Есть пропущенные правила</span></summary>
+                <div class="system-row">
+                  <h3>IPv6 TCP <span>REDIRECT</span></h3>
+                  <strong id="lanIPv6TCPState">Нет данных</strong>
+                  <span id="lanIPv6TCPDetail" class="detail-text"></span>
+                </div>
+                <div class="system-row">
+                  <h3>IPv6 UDP <span>TPROXY</span></h3>
+                  <strong id="lanIPv6UDPState">Нет данных</strong>
+                  <span id="lanIPv6UDPDetail" class="detail-text"></span>
+                </div>
+              </details>
+              <div id="lanRepair" hidden>
+                <p id="lanRepairRisk" class="site-footnote"></p>
+                <button id="repairLANButton" class="button secondary compact" aria-describedby="lanRepairRisk" disabled>Восстановить правила XKeen</button>
+              </div>
+            </section>
+
+            <details class="system-details">
+              <summary>Вывод команды и журналы</summary>
+              <div class="system-logs">
+                <section>
+                  <h3>Вывод <code>xkeen -status</code></h3>
+                  <p class="detail-text">Команда не проверяет трафик устройств.</p>
+                  <pre id="xkeenStatusText" aria-label="Вывод xkeen -status" tabindex="0">Загрузка…</pre>
+                </section>
+                <section>
+                  <h3>Запуски и остановки XKeen</h3>
+                  <p class="detail-text">xkeen-detached.log</p>
+                  <pre id="xkeenLogText" aria-label="История команд XKeen" tabindex="0">Загрузка…</pre>
+                </section>
+                <section>
+                  <h3>Ошибки Xray</h3>
+                  <p id="xrayLogDetail" class="detail-text"></p>
+                  <pre id="xrayLogText" aria-label="Журнал ошибок Xray" tabindex="0">Загрузка…</pre>
+                </section>
+                <section>
+                  <h3>Доступ Xray</h3>
+                  <p id="xrayAccessLogDetail" class="detail-text"></p>
+                  <pre id="xrayAccessLogText" aria-label="Журнал доступа Xray" tabindex="0">Загрузка…</pre>
+                </section>
+              </div>
+            </details>
+
+            <details class="system-details" id="keyMaintenance">
+              <summary>Обслуживание ключей</summary>
+              <div class="tool-actions">
+                <button id="planButton" class="button secondary compact">Показать план подписки</button>
+                <button id="keysCheckButton" class="button secondary compact">Измерить задержку</button>
+                <button id="adoptButton" class="button secondary compact">Первое подключение</button>
+                <button id="reconcileButton" class="button secondary compact">Согласовать Xray</button>
+                <button id="gcButton" class="button secondary compact">Очистить старые ключи</button>
+              </div>
+            </details>
+
+            <details class="system-details">
+              <summary>Синхронизация и адрес подписки</summary>
+              <div class="system-sync">
+                <div>
+                  <p id="holdState">Загрузка расписания…</p>
+                  <div class="tool-actions">
+                    <button id="holdOnButton" class="button secondary compact" disabled>Приостановить синхронизацию</button>
+                    <button id="holdOffButton" class="button secondary compact" hidden>Возобновить синхронизацию</button>
+                  </div>
+                  <p class="site-footnote">Пауза отключает ручную и плановую синхронизацию, а также очистку старых ключей.</p>
+                </div>
+                <form id="subscriptionScheduleForm">
+                  <label class="field-label" for="subscriptionInterval">Интервал автосинхронизации в минутах</label>
+                  <div class="system-interval">
+                    <input id="subscriptionInterval" class="tool-input" type="number" inputmode="numeric" min="0" step="1" required aria-describedby="subscriptionIntervalHint">
+                    <button id="saveSubscriptionInterval" class="button secondary" type="submit">Сохранить интервал</button>
+                  </div>
+                  <p id="subscriptionIntervalHint" class="site-footnote">0 отключает только плановую синхронизацию.</p>
+                  <p id="subscriptionScheduleFeedback" class="site-footnote" role="status" hidden></p>
+                </form>
+              </div>
+              <form id="subscriptionURLForm" method="post">
+                <label class="field-label" for="subscriptionURL">Новый HTTPS-адрес подписки</label>
+                <input id="subscriptionURL" class="tool-input" type="password" autocomplete="off" spellcheck="false" required>
+                <div class="tool-actions">
+                  <button id="saveSubscriptionButton" class="button secondary compact" type="submit">Сохранить адрес</button>
+                  <button id="migrateSubscriptionButton" class="button secondary compact" type="button">Перенести адрес из subscription.url</button>
+                </div>
+                <p class="site-footnote">Панель сохраняет адрес в конфигурации Xray и больше его не показывает.</p>
+              </form>
+              <details class="system-sync-help">
+                <summary>Как синхронизировать подписку без VPN?</summary>
+                <p>Выполните <code>hotwatcher hard-sync</code> в терминале роутера. Команда останавливает XKeen на время загрузки и затем запускает его снова.</p>
+              </details>
+            </details>
+
+            <details class="system-details">
+              <summary>Токен доступа</summary>
+              <form id="changeTokenForm" method="post">
+                <label class="field-label" for="currentToken">Текущий токен</label>
+                <input id="currentToken" class="tool-input" type="password" autocomplete="current-password" required>
+                <label class="field-label" for="newToken">Новый токен, от 16 до 128 символов</label>
+                <input id="newToken" class="tool-input" type="password" minlength="16" maxlength="128" autocomplete="new-password" required aria-describedby="tokenChangeWarning">
+                <p class="site-footnote" id="tokenChangeWarning">Смена токена завершит все сеансы.</p>
+                <div class="tool-actions">
+                  <button id="changeTokenButton" class="button secondary compact" type="submit">Сменить токен</button>
+                </div>
+              </form>
+            </details>
+          </section>
         </div>
 
         <div id="page-updates" class="page" data-page="updates" hidden>
-        <section id="updates" class="section panel-section">
-          <div class="section-heading"><div><h1 tabindex="-1">Версия и обновления</h1><p>Проверка подписанных релизов и установка с автоматическим откатом при ошибке.</p></div></div>
-          <div class="update-grid"><div class="panel update-card"><span class="eyebrow">УСТАНОВЛЕНА</span><strong id="installedVersion">—</strong><small id="updateMode">Режим обновлений</small></div><div class="panel update-card"><span class="eyebrow">ДОСТУПНА</span><strong id="availableVersion">—</strong><small id="lastUpdateCheck">Проверка ещё не выполнялась</small></div><div class="panel update-card"><span class="eyebrow">РЕЗУЛЬТАТ</span><strong id="updateResult">—</strong><small id="updatePhase">Нет текущей установки</small></div></div>
-          <div class="panel update-controls"><div><strong>Разрешённые версии</strong><p>Для перехода с 0.2.x на 0.3.0 выберите «Исправления и новые функции».</p><select id="updatePolicy" aria-label="Политика обновлений"><option value="patch">Только исправления</option><option value="minor">Исправления и новые функции</option></select><button id="savePolicyButton" class="button secondary compact">Сохранить</button></div><div class="update-actions"><button id="enableUpdateButton" class="button secondary" hidden>Включить обновления</button><button id="autoUpdateButton" class="button secondary">Автоустановка</button><button id="pauseUpdateButton" class="button secondary">Отключить обновления</button><button id="checkUpdateButton" class="button secondary">Проверить обновления</button><button id="installUpdateButton" class="button primary">Установить обновление</button></div></div>
-          <div class="panel tool-panel"><div class="panel-head"><div><strong>Дополнительные настройки</strong><span id="updateAdvancedState">Состояние загрузки и паузы</span></div></div><div class="tool-actions"><button id="pauseInstallButton" class="button secondary compact">Приостановить установку</button><button id="resumeInstallButton" class="button secondary compact">Возобновить установку</button><button id="downloadUpdateButton" class="button secondary compact">Скачать пакет</button><button id="retryUpdateButton" class="button secondary compact">Повторить после сбоя</button></div><label class="field-label" for="pinnedVersion">Закрепить версию, например 0.3.9</label><input id="pinnedVersion" class="tool-input" type="text" autocomplete="off" spellcheck="false" placeholder="0.3.9"><div class="tool-actions"><button id="pinUpdateButton" class="button secondary compact">Закрепить версию</button><button id="unpinUpdateButton" class="button secondary compact">Снять ограничение</button></div><p class="site-footnote">Пауза откладывает установку, но оставляет проверку релизов включённой. Закрепление ограничивает выбранную версию; снимите его, чтобы вернуться к обычной политике.</p></div>
-          <p class="update-footnote">Установщик проверяет подпись и хеш релиза. Во время установки служба Hot Watcher и панель могут кратко перезапуститься; XKeen и рабочий Xray продолжают работать.</p>
-        </section>
+          <section id="updates" class="section">
+            <div class="section-heading"><h1 tabindex="-1">Обновления</h1></div>
+            <div class="panel update-summary">
+              <div class="update-setting">
+                <div class="update-version">
+                  <h2>Hot Watcher <span id="installedVersion">—</span></h2>
+                  <p id="availableVersion">Загрузка сведений о версии…</p>
+                  <small id="lastUpdateCheck" hidden></small>
+                </div>
+                <div class="update-actions">
+                  <button id="enableUpdateButton" class="button secondary" hidden>Включить обновления</button>
+                  <button id="checkUpdateButton" class="button primary" disabled>Проверить обновления</button>
+                  <button id="installUpdateButton" class="button secondary" aria-describedby="updateNotice" disabled hidden>Установить обновление</button>
+                </div>
+              </div>
+              <p id="updatePhase" role="status" hidden></p>
+              <p id="updateResult" hidden></p>
+              <p id="updateNotice" class="detail-text">Установщик проверит подпись и хеш пакета. Hot Watcher и панель могут перезапуститься. XKeen и Xray продолжат работу. При сбое установщик вернёт предыдущую версию.</p>
+            </div>
+            <div class="update-setting">
+              <div>
+                <h2 id="updateMode">Режим установки</h2>
+                <p id="updateAdvancedState" class="detail-text" hidden></p>
+              </div>
+              <div class="update-actions">
+                <button id="autoUpdateButton" class="button secondary" aria-describedby="updateNotice" hidden>Включить автоустановку</button>
+                <button id="pauseInstallButton" class="button secondary" title="Проверки обновлений продолжатся" hidden>Приостановить установку</button>
+                <button id="resumeInstallButton" class="button secondary" hidden>Возобновить установку</button>
+                <button id="pauseUpdateButton" class="button secondary" hidden>Отключить обновления</button>
+              </div>
+            </div>
+            <div class="update-setting">
+              <label for="updatePolicy">Разрешённые версии</label>
+              <div class="update-actions">
+                <select id="updatePolicy">
+                  <option value="patch">Только исправления</option>
+                  <option value="minor">Исправления и новые функции</option>
+                </select>
+                <button id="savePolicyButton" class="button secondary">Сохранить выбор</button>
+              </div>
+            </div>
+            <details class="update-options">
+              <summary>Закрепление версии и загрузка пакета</summary>
+              <div class="update-setting">
+                <div>
+                  <label for="pinnedVersion">Номер версии</label>
+                  <p class="detail-text" id="pinNotice">Закрепление оставляет только ручную установку указанной версии.</p>
+                </div>
+                <div class="update-actions">
+                  <input id="pinnedVersion" type="text" autocomplete="off" spellcheck="false" maxlength="64" placeholder="0.3.9" aria-describedby="pinNotice">
+                  <button id="pinUpdateButton" class="button secondary">Закрепить версию</button>
+                  <button id="unpinUpdateButton" class="button secondary" hidden>Снять закрепление</button>
+                </div>
+              </div>
+              <div class="update-actions">
+                <button id="downloadUpdateButton" class="button secondary" disabled>Скачать пакет на роутер</button>
+                <button id="retryUpdateButton" class="button secondary">Разрешить повтор после отката</button>
+              </div>
+            </details>
+          </section>
         </div>
-        <footer class="footer">Hot Watcher · Локальная панель</footer>
+
       </div>
     </main>
   </div>
