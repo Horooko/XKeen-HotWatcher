@@ -80,6 +80,9 @@ func TestWebUIRequiresSessionAndCSRFToEditSites(t *testing.T) {
 	if got := call("PUT", "/api/sites", []byte(`{"sites":["example.com"]}`), nil, ""); got.Code != 403 {
 		t.Fatalf("unauthenticated edit accepted: %d", got.Code)
 	}
+	if got := call("PUT", "/api/key-priority", []byte(`{"tag":"main--VL--hw-test","priority":80}`), nil, ""); got.Code != 403 {
+		t.Fatalf("unauthenticated key priority edit accepted: %d", got.Code)
+	}
 	if got := call("PUT", "/api/probe-mode", []byte(`{"economy_checks":false}`), nil, ""); got.Code != 403 {
 		t.Fatalf("unauthenticated probe mode edit accepted: %d", got.Code)
 	}
@@ -121,6 +124,15 @@ func TestWebUIRequiresSessionAndCSRFToEditSites(t *testing.T) {
 		t.Fatalf("missing CSRF token: %v", err)
 	}
 	cookie := login.Result().Cookies()[0]
+	if got := call("PUT", "/api/key-priority", []byte(`{"tag":"main--VL--hw-test","priority":80}`), cookie, ""); got.Code != 403 {
+		t.Fatalf("key priority edit accepted without CSRF: %d", got.Code)
+	}
+	for _, invalid := range []string{"-1", "101", "2.5", "null"} {
+		body := []byte(`{"tag":"main--VL--hw-test","priority":` + invalid + `}`)
+		if got := call("PUT", "/api/key-priority", body, cookie, session.CSRF); got.Code != 400 {
+			t.Fatalf("invalid key priority %s returned %d", invalid, got.Code)
+		}
+	}
 	w.mu.Lock()
 	w.job = webJob{ID: 7, Action: "startup-check", State: "running", Message: "private-progress-description", StartedAt: time.Now().Add(-65 * time.Second), Result: "private-result"}
 	w.mu.Unlock()

@@ -20,6 +20,7 @@ type FetchedKey struct {
 
 type fetchedKeys struct {
 	Schema     int          `json:"schema"`
+	Generation string       `json:"generation,omitempty"`
 	Time       time.Time    `json:"time"`
 	Keys       []FetchedKey `json:"keys"`
 	SkippedTLS int          `json:"skipped_tls,omitempty"`
@@ -31,6 +32,8 @@ type KeyInventoryEntry struct {
 	Applied   bool
 	Latest    bool
 	Emergency bool
+	Priority  int          `json:"priority"`
+	URLCheck  *KeyURLCheck `json:"url_check,omitempty"`
 }
 
 type KeyInventory struct {
@@ -49,6 +52,15 @@ func (e *Engine) fetchedPath() string { return filepath.Join(e.C.StateDir, "last
 // SaveFetched stores only display names, opaque tags and probe outcomes. It
 // does not copy subscription URLs or outbound configuration to this file.
 func (e *Engine) SaveFetched(parsed Parsed, verified map[string]time.Duration, checked bool) error {
+	return e.saveFetchedAt(parsed, verified, checked, e.Now())
+}
+
+func (e *Engine) saveFetchedAt(parsed Parsed, verified map[string]time.Duration, checked bool, fetchedAt time.Time) error {
+	generation, err := e.saveFetchedOutbounds(parsed)
+	if err != nil {
+		// A cache write must not prevent existing metadata or sync from working.
+		e.event("fetched_outbounds_cache_failed", nil)
+	}
 	keys := make([]FetchedKey, 0, len(parsed.Nodes))
 	for _, node := range parsed.Nodes {
 		entry := FetchedKey{Tag: node.Tag, Name: safeLabel(node.Name), Checked: checked}
@@ -58,7 +70,7 @@ func (e *Engine) SaveFetched(parsed Parsed, verified map[string]time.Duration, c
 		}
 		keys = append(keys, entry)
 	}
-	return atomicWrite(e.fetchedPath(), encode(fetchedKeys{Schema: 1, Time: e.Now(), Keys: keys, SkippedTLS: parsed.SkippedTLS}), 0600)
+	return atomicWrite(e.fetchedPath(), encode(fetchedKeys{Schema: 1, Generation: generation, Time: fetchedAt, Keys: keys, SkippedTLS: parsed.SkippedTLS}), 0600)
 }
 
 // KeysSnapshot is immediate and independent of the Xray API. It shows the
@@ -129,18 +141,17 @@ func (e *Engine) KeysSnapshot() (KeyInventory, error) {
 			report.Keys = append(report.Keys, KeyInventoryEntry{FetchedKey: FetchedKey{Tag: node.Tag, Name: safeLabel(node.Name)}, Selected: node.Tag == s.Selected, Applied: true, Emergency: node.Emergency})
 		}
 	}
+	priorities, err := e.keyPriorities()
+	if err != nil {
+		report.Note = strings.TrimSpace(report.Note + " " + err.Error() + ".")
+	}
+	for i := range report.Keys {
+		report.Keys[i].Priority = priorities[report.Keys[i].Tag]
+	}
+	e.addKeyURLChecks(&report)
 	sort.Slice(report.Keys, func(i, j int) bool {
 		a, b := report.Keys[i], report.Keys[j]
-		if a.Selected != b.Selected {
-			return a.Selected
-		}
-		if a.Latest != b.Latest {
-			return a.Latest
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.Tag < b.Tag
+		return priorities.compare(a.Tag, a.Name, b.Tag, b.Name) < 0
 	})
 	return report, nil
 }

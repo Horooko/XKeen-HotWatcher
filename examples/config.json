@@ -13,7 +13,7 @@
   "probe_timeout_seconds": 12,
   "http_timeout_seconds": 30,
   "api_timeout_seconds": 10,
-  "interval_seconds": 1800,
+  "interval_seconds": 900,
   "reconcile_seconds": 60,
   "key_check_interval_seconds": 300,
   "grace_seconds": 1800,

@@ -155,11 +155,14 @@ func TestHardSyncProgressAfterError(t *testing.T) {
 		stage        string
 		mayBeStopped bool
 		applyStarted bool
+		routeSettled bool
 		wantJournal  bool
 	}{
 		{name: "restart verified and download failed", stage: "applying"},
 		{name: "restart not verified", stage: "starting_xkeen", mayBeStopped: true, wantJournal: true},
-		{name: "application attempted", stage: "applying", applyStarted: true, wantJournal: true},
+		{name: "application attempted, transaction or runtime uncertain", stage: "applying", applyStarted: true, wantJournal: true},
+		{name: "application failed with complete routing verified", stage: "applying", applyStarted: true, routeSettled: true},
+		{name: "production process uncertain", stage: "applying", mayBeStopped: true, applyStarted: true, wantJournal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := hw.New(hw.Config{StateDir: filepath.Join(t.TempDir(), "state")})
@@ -167,7 +170,7 @@ func TestHardSyncProgressAfterError(t *testing.T) {
 				t.Fatal(err)
 			}
 			cause := errors.New("hard-sync failed")
-			if err := finishHardSyncProgress(e, cause, tc.stage, tc.mayBeStopped, tc.applyStarted); !errors.Is(err, cause) {
+			if err := finishHardSyncProgress(e, cause, tc.stage, tc.mayBeStopped, tc.applyStarted, tc.routeSettled); !errors.Is(err, cause) {
 				t.Fatalf("lost original failure: %v", err)
 			}
 			progress, err := e.HardSyncProgress()

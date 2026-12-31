@@ -68,22 +68,25 @@ func TestURLTestSitesEditableAndSafe(t *testing.T) {
 	}
 }
 
-func TestURLTestTriesNextMeasuredCandidate(t *testing.T) {
+func TestURLTestTriesNextRankedCandidate(t *testing.T) {
 	e, runtime, raw := setupEngine(t)
 	*raw = uri(testUUID, "FI") + "\n" + uri("00000000-0000-4000-8000-000000000002", "DE")
 	parsed, err := Parse([]byte(*raw), e.C)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, second := parsed.Nodes[0].Tag, parsed.Nodes[1].Tag
-	runtime.latencies = map[string]time.Duration{first: 10 * time.Millisecond, second: 25 * time.Millisecond}
+	ordered, err := e.rankedKeys(parsed.Nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := ordered[0].Tag, ordered[1].Tag
 	runtime.urlFailures = map[string]bool{first: true}
-	selected, err := e.fastest(parsed.Nodes, "", time.Time{})
+	selected, err := e.bestVerifiedKey(parsed.Nodes)
 	if err != nil || selected != second || len(runtime.urlTests) != 2 || runtime.urlTests[0] != first || runtime.urlTests[1] != second {
 		t.Fatalf("URL Test did not try a healthy alternative: %s, %v, %v", selected, err, runtime.urlTests)
 	}
 	delete(runtime.urlFailures, first)
-	selected, err = e.fastest(parsed.Nodes, "", time.Time{})
+	selected, err = e.bestVerifiedKey(parsed.Nodes)
 	if err != nil || selected != first || len(runtime.urlTests) != 3 || runtime.urlTests[2] != first {
 		t.Fatalf("working chosen key was not accepted: %s, %v, %v", selected, err, runtime.urlTests)
 	}

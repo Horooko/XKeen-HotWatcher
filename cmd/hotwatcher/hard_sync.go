@@ -60,7 +60,7 @@ func waitXrayReady(engine *hw.Engine, timeout time.Duration, serverRunning func(
 			}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("XKeen запущен, но %s Xray недоступен; подписка сохранена для просмотра через keys, применение отложено", lastStage)
+			return fmt.Errorf("готовность Xray не подтверждена: недоступен %s", lastStage)
 		}
 		time.Sleep(time.Second)
 	}
@@ -120,10 +120,10 @@ func waitXrayStopped(timeout time.Duration, serverRunning func() (bool, error)) 
 	}
 }
 
-func finishHardSyncProgress(engine *hw.Engine, syncErr error, stage string, mayBeStopped, applyStarted bool) error {
-	if syncErr == nil || (stage == "applying" && !applyStarted) {
-		// XKeen and LAN were verified and no key application was attempted.
-		// Preserve the original error without leaving a recovery requirement.
+func finishHardSyncProgress(engine *hw.Engine, syncErr error, stage string, mayBeStopped, applyStarted, routeSettled bool) error {
+	if syncErr == nil || (stage == "applying" && !mayBeStopped && (!applyStarted || routeSettled)) {
+		// Keep the operation error, but no recovery is needed once routing
+		// is confirmed and no transaction remains.
 		return errors.Join(syncErr, engine.ClearHardSyncProgress())
 	}
 	return errors.Join(syncErr, engine.RecordHardSync("failed", mayBeStopped, "сбой на этапе "+stage))
@@ -173,7 +173,7 @@ func hardSync(c hw.Config, engine *hw.Engine) (err error) {
 	signal.Notify(interrupt, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(interrupt)
 	fmt.Println("Подготавливаю ручную синхронизацию; текущая проверка может задержать начало…")
-	return hw.WithLockWait(c, 3*time.Minute, func() (syncErr error) {
+	return hw.WithLockWaitNamed(c, "hard-sync", 3*time.Minute, func() (syncErr error) {
 		previous, progressErr := engine.HardSyncProgress()
 		if progressErr != nil {
 			return progressErr
@@ -199,9 +199,9 @@ func hardSync(c hw.Config, engine *hw.Engine) (err error) {
 			stage, mayBeStopped = next, stopped
 			return nil
 		}
-		applyStarted := false
+		applyStarted, routeSettled := false, false
 		defer func() {
-			syncErr = finishHardSyncProgress(engine, syncErr, stage, mayBeStopped, applyStarted)
+			syncErr = finishHardSyncProgress(engine, syncErr, stage, mayBeStopped, applyStarted, routeSettled)
 		}()
 		var prepared hw.Parsed
 		serverRunning := func() (bool, error) {
@@ -264,6 +264,10 @@ func hardSync(c hw.Config, engine *hw.Engine) (err error) {
 		syncErr = engine.SyncPrepared(prepared)
 		if syncErr == nil {
 			syncErr = waitHybridLANReady(c.ConfigDir, 12*time.Second)
+		} else if running, err := serverRunning(); err != nil || !running {
+			mayBeStopped = true
+		} else if engine.CheckHardSyncRecoveryState() == nil {
+			routeSettled = waitHybridLANReady(c.ConfigDir, 12*time.Second) == nil
 		}
 		hw.WriteLastCheck(c, syncErr == nil)
 		if syncErr == nil {

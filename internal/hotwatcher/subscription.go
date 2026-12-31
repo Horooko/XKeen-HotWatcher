@@ -29,9 +29,10 @@ type Node struct {
 	Outbound  map[string]any `json:"outbound"`
 }
 type Parsed struct {
-	Nodes      []Node
-	Skipped    int
-	SkippedTLS int
+	Nodes         []Node
+	Skipped       int
+	SkippedTLS    int
+	DuplicateRows int
 }
 
 var errTLSDisabled = errors.New("TLS node encountered; allow_tls_nodes is false")
@@ -75,6 +76,7 @@ func Fetch(c Config) ([]byte, error) {
 	}
 	req.Header.Set("User-Agent", "XKeen-Hot-Watcher/"+Version)
 	req.Header.Set("Accept", "text/plain, application/json")
+	req.Header.Set("Cache-Control", "no-cache")
 	r, e := client.Do(req)
 	if e != nil {
 		return nil, errors.New("subscription download failed (network, TLS or redirect); URL redacted")
@@ -149,6 +151,8 @@ func Parse(b []byte, c Config) (Parsed, error) {
 		if !seen[node.Tag] {
 			p.Nodes = append(p.Nodes, node)
 			seen[node.Tag] = true
+		} else {
+			p.DuplicateRows++
 		}
 	}
 	if len(p.Nodes) == 0 {

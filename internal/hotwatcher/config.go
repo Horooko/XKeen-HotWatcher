@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-var Version = "0.3.10"
+var Version = "0.4.4"
 
 const TagPrefix = "main--VL--hw-"
 
@@ -58,7 +58,7 @@ type Config struct {
 }
 
 func Defaults() Config {
-	return Config{AssetDir: "/opt/etc/xray/dat", SubscriptionURLFile: "/opt/etc/hotwatcher/subscription.url", XrayBinary: "/opt/sbin/xray", APIAddress: "127.0.0.1:10085", BalancerTag: "proxy", ConfigDir: "/opt/etc/xray/configs", GeneratedFile: "04_outbounds.main.json", StateDir: "/opt/var/lib/hotwatcher", ProbeURLs: []string{"https://www.gstatic.com/generate_204"}, URLTestSites: []string{"https://google.com/", "https://chatgpt.com/", "https://youtube.com/", "https://discord.com/", "https://telegram.org/", "https://github.com/"}, WebUIEnabled: true, WebUIListen: "127.0.0.1:8787", WebUILANListen: "192.168.1.1:8787", ProbeTimeoutSeconds: 12, HTTPTimeoutSeconds: 30, APITimeoutSeconds: 10, IntervalSeconds: 1800, ReconcileSeconds: 60, KeyCheckSeconds: 300, GraceSeconds: 1800, MaxNodes: 64, MaxRetired: 128, SelectionPolicy: "latency", KeySwitchMinImprovementMS: 80, KeySwitchMinImprovementPercent: 20, KeySwitchCooldownSeconds: 1800, StaticFallbackTag: "vless-reality"}
+	return Config{AssetDir: "/opt/etc/xray/dat", SubscriptionURLFile: "/opt/etc/hotwatcher/subscription.url", XrayBinary: "/opt/sbin/xray", APIAddress: "127.0.0.1:10085", BalancerTag: "proxy", ConfigDir: "/opt/etc/xray/configs", GeneratedFile: "04_outbounds.main.json", StateDir: "/opt/var/lib/hotwatcher", ProbeURLs: []string{"https://www.gstatic.com/generate_204"}, URLTestSites: []string{"https://google.com/", "https://chatgpt.com/", "https://youtube.com/", "https://discord.com/", "https://telegram.org/", "https://github.com/"}, WebUIEnabled: true, WebUIListen: "127.0.0.1:8787", WebUILANListen: "192.168.1.1:8787", ProbeTimeoutSeconds: 12, HTTPTimeoutSeconds: 30, APITimeoutSeconds: 10, IntervalSeconds: 900, ReconcileSeconds: 60, KeyCheckSeconds: 300, GraceSeconds: 1800, MaxNodes: 64, MaxRetired: 128, SelectionPolicy: "latency", KeySwitchMinImprovementMS: 80, KeySwitchMinImprovementPercent: 20, KeySwitchCooldownSeconds: 1800, StaticFallbackTag: "vless-reality"}
 }
 func LoadConfig(path string) (Config, error) {
 	c := Defaults()
@@ -108,7 +108,7 @@ func (c Config) Validate() error {
 	if c.StaticFallbackTag == "" || len(c.StaticFallbackTag) > 128 || strings.HasPrefix(c.StaticFallbackTag, "main--VL") || c.StaticFallbackTag == "direct" || c.StaticFallbackTag == "block" {
 		return errors.New("static_fallback_tag must name a non-owned proxy outbound")
 	}
-	if c.IntervalSeconds < 60 || c.ReconcileSeconds < 10 || c.KeyCheckSeconds < 60 || c.KeyCheckSeconds > 3600 || c.GraceSeconds < 60 || c.MaxNodes < 1 || c.MaxNodes > 256 || c.MaxRetired < 1 || c.MaxRetired > 1024 {
+	if c.IntervalSeconds < 0 || (c.IntervalSeconds > 0 && c.IntervalSeconds < 60) || int64(c.IntervalSeconds) > int64(MaxSubscriptionMinutes)*60 || c.ReconcileSeconds < 10 || c.KeyCheckSeconds < 60 || c.KeyCheckSeconds > 3600 || c.GraceSeconds < 60 || c.MaxNodes < 1 || c.MaxNodes > 256 || c.MaxRetired < 1 || c.MaxRetired > 1024 {
 		return errors.New("configuration limits out of range")
 	}
 	for _, n := range []int{c.ProbeTimeoutSeconds, c.HTTPTimeoutSeconds, c.APITimeoutSeconds} {

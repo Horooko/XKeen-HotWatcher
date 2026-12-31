@@ -349,12 +349,11 @@ func run() error {
 		case "adopt":
 			return engine.Sync(true)
 		case "sync":
-			er := engine.Sync(false)
-			hw.WriteLastCheck(c, er == nil)
-			if er == nil && engine.UnreachableCount > 0 {
-				fmt.Printf("Недоступных ключей в подписке: %d. Они сохранены в списке, выбран проверенный ключ.\n", engine.UnreachableCount)
+			result, err := engine.SyncSubscription()
+			if result.FetchedAt != nil {
+				printJSON(result)
 			}
-			return er
+			return err
 		case "reconcile":
 			return engine.Reconcile()
 		case "select":
@@ -662,7 +661,27 @@ func daemon(c hw.Config, e *hw.Engine) error {
 	}()
 
 	hw.SafeLog(c, "daemon_started", map[string]any{"interval_seconds": c.IntervalSeconds})
-	next := hw.NextSubscriptionCheck(c)
+	subscriptionDone := make(chan struct{})
+	defer func() { cancel(); <-subscriptionDone }()
+	go func() {
+		defer close(subscriptionDone)
+		// Use a separate engine so the scheduler and the URL monitor never
+		// share mutable probe state.
+		subscription := hw.New(c)
+		subscription.ShouldStop = background.ShouldStop
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := subscription.RunScheduledSubscription(); err != nil && !errors.Is(err, hw.ErrBusy) {
+					hw.SafeLog(c, "subscription_auto_failed", map[string]any{"message": err.Error()})
+				}
+			}
+		}
+	}()
 	nextKeyCheck := time.Now().Add(time.Duration(c.KeyCheckSeconds) * time.Second)
 	if id := os.Getenv("HOTWATCHER_UPDATE_ID"); id != "" {
 		status := e.Status
@@ -715,40 +734,18 @@ func daemon(c hw.Config, e *hw.Engine) error {
 			}
 		}
 		err := hw.WithLockNamed(c, "background reconcile", background.Reconcile)
-		if err == nil {
+		if err == nil && !time.Now().Before(nextKeyCheck) {
 			var manual bool
 			manual, err = background.ManualMode()
-			// A manually pinned key is not checked or replaced unattended.
-			if err == nil && !manual && time.Now().After(next) {
-				err = hw.WithLockNamed(c, "background sync", func() error {
-					next = time.Now().Add(time.Duration(c.IntervalSeconds) * time.Second)
-					hw.WriteNextSubscriptionCheck(c, next)
-					er := background.Sync(false)
-					hw.WriteLastCheck(c, er == nil)
-					return er
-				})
-				if err != nil {
-					if paused, _ := hw.BackgroundPaused(c); paused {
-						next = time.Time{}
-					} else {
-						// A failed download can still leave a dead selected key.
-						if checkErr := hw.WithLockNamed(c, "background check-key", func() error {
-							_, er := background.CheckKey()
-							return er
-						}); checkErr != nil {
-							hw.SafeLog(c, "key_check_failed", map[string]any{"message": checkErr.Error()})
-						}
-					}
-				}
-			} else if err == nil && !manual && time.Now().After(nextKeyCheck) {
+			if err == nil && !manual {
 				nextKeyCheck = time.Now().Add(time.Duration(c.KeyCheckSeconds) * time.Second)
 				err = hw.WithLockNamed(c, "background check-key", func() error {
-					_, er := background.CheckKey()
-					return er
+					_, err := background.CheckKey()
+					return err
 				})
 			}
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, hw.ErrBusy) {
 			hw.SafeLog(c, "daemon_check_failed", map[string]any{"message": err.Error()})
 		}
 		timer := time.NewTimer(time.Duration(c.ReconcileSeconds) * time.Second)

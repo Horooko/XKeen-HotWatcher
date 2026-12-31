@@ -254,9 +254,10 @@ func reportProcesses(procDir, xrayBinary, configDir, stateDir string) []string {
 func (w *webUI) generateStatusReport(ctx context.Context) statusReport {
 	report := statusReport{GeneratedAt: time.Now().UTC()}
 	report.add("Пояснение", "API, корректный конфиг и HTTPS-проба выбранного ключа не доказывают прохождение трафика ПК через маршрутизацию XKeen.")
-	report.add("Версии", "Hot Watcher: "+hw.Version, "Xray: "+strings.Join(fixedReadCommand(ctx, w.config.XrayBinary, "version"), " | "))
+	report.add("Версии", "Hot Watcher: "+hw.Version, "Xray: "+strings.Join(fixedReadCommand(ctx, w.config.XrayBinary, "version"), " | "), "XKeen: "+strings.Join(fixedReadCommand(ctx, xkeenCommand, "-v"), " | "))
+	versionChecks := installedVersionChecks(ctx)
 	status, statusErr, _ := w.health.snapshot()
-	keys := []string{"adopted", "active_nodes", "selected", "selection_mode", "selected_present", "runtime_override", "api_reachable", "balancer_api_reachable", "balancer_pin_matches", "disk_matches_state", "pending_transaction", "hold", "outbound_mark", "api_checked_at", "last_applied_utc"}
+	keys := []string{"adopted", "active_nodes", "selected", "selection_mode", "selected_present", "runtime_override", "api_reachable", "balancer_api_reachable", "balancer_pin_matches", "disk_matches_state", "pending_transaction", "retired_nodes", "hold", "outbound_mark", "api_checked_at", "last_applied_utc"}
 	statusLines := make([]string, 0, len(keys)+2)
 	if statusErr != nil {
 		statusLines = append(statusLines, "Снимок состояния содержит ошибку")
@@ -288,7 +289,11 @@ func (w *webUI) generateStatusReport(ctx context.Context) statusReport {
 			if name == "" {
 				name = "операция"
 			}
-			operationCheck = newStatusCheck("activity", "Hot Watcher", "Текущая операция", "info", fmt.Sprintf("%s выполняется %d сек; подробности в полном отчёте", name, activity.ElapsedSeconds))
+			if activity.Lock.Operation == "background URL Test" && activity.ElapsedSeconds >= 45 {
+				operationCheck = newStatusCheck("activity", "Hot Watcher", "Текущая операция", "issue", fmt.Sprintf("Фоновый URL Test занимает %d сек. Если блокирует ручные действия, приостановите фон в разделе «Система» и проверьте результат URL Test", activity.ElapsedSeconds))
+			} else {
+				operationCheck = newStatusCheck("activity", "Hot Watcher", "Текущая операция", "info", fmt.Sprintf("%s выполняется %d сек; подробности в полном отчёте", name, activity.ElapsedSeconds))
+			}
 		} else {
 			operationCheck = newStatusCheck("activity", "Hot Watcher", "Текущая операция", "ok", "Нет операции под общей блокировкой")
 		}
@@ -299,14 +304,16 @@ func (w *webUI) generateStatusReport(ctx context.Context) statusReport {
 	if recovery, err := w.engine.RecoveryStatus(); err == nil {
 		lines := []string{fmt.Sprintf("Незавершённая транзакция: %v", recovery.PendingTransaction), recovery.SuggestedCommand}
 		if recovery.HardSync != nil {
-			lines = append(lines, "Сохранённый hard-sync: этап "+recovery.HardSync.Stage, "Обновлён: "+recovery.HardSync.UpdatedAt.Format(time.RFC3339))
+			lines = append(lines, "Сохранённый hard-sync: этап "+recovery.HardSync.Stage, recovery.HardSync.Failure, "Обновлён: "+recovery.HardSync.UpdatedAt.Format(time.RFC3339))
 		}
 		report.add("Восстановление", lines...)
 		switch {
 		case recovery.PendingTransaction:
 			recoveryCheck = newStatusCheck("recovery", "Hot Watcher", "Незавершённое восстановление", "issue", "Есть незавершённая транзакция; подробности в полном отчёте")
+		case recovery.Lock.Busy && recovery.Lock.Operation == "hard-sync":
+			recoveryCheck = newStatusCheck("recovery", "Hot Watcher", "Прямая синхронизация", "info", "Hard-sync выполняется")
 		case recovery.HardSync != nil:
-			recoveryCheck = newStatusCheck("recovery", "Hot Watcher", "Сохранённый hard-sync", "info", "Сохранён этап "+recovery.HardSync.Stage+"; это не доказывает текущий сбой LAN")
+			recoveryCheck = newStatusCheck("recovery", "Hot Watcher", "Прерванный hard-sync", "issue", "Сохранён этап "+recovery.HardSync.Stage+". В разделе «Система» нажмите «Завершить операцию»")
 		default:
 			recoveryCheck = newStatusCheck("recovery", "Hot Watcher", "Незавершённое восстановление", "ok", "Незавершённых операций нет")
 		}
@@ -329,6 +336,10 @@ func (w *webUI) generateStatusReport(ctx context.Context) statusReport {
 	}
 	lan := readLANInterception(ctx, w.config.ConfigDir)
 	report.Checks = buildStatusChecks(ctx, w.config, status, statusErr, lan)
+	inventory, inventoryErr := w.engine.KeysSnapshot()
+	versionChecks = append(versionChecks, inventoryStatusChecks(inventory, inventoryErr, status, w.config.MaxRetired)...)
+	versionChecks = append(versionChecks, subscriptionScheduleCheck(w.engine.SubscriptionSchedule()))
+	report.Checks = append(versionChecks, report.Checks...)
 	report.Checks = append(report.Checks, newStatusCheck("lan-client-scope", "Перехват LAN", "Доступ с отдельного устройства", "unknown", "Проверки на роутере не подтверждают открытие сайта с ПК или телефона; нужны запрос клиента без локального VPN и сравнение счётчиков"))
 	dnsPathChecks, dnsPathLines := dnsPathDiagnostics(ctx)
 	report.Checks = append(report.Checks, dnsPathChecks...)

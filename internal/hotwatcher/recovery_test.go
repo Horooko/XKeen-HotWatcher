@@ -35,8 +35,17 @@ func TestRecoveryStatusDistinguishesHeldFromLeftoverLock(t *testing.T) {
 	}
 	if err := WithLockNamed(c, "background sync", func() error {
 		busy, readErr := e.RecoveryStatus()
-		if readErr != nil || !strings.Contains(busy.SuggestedCommand, "другая операция") || !strings.Contains(busy.SuggestedCommand, "не блокирует выбор ключа") {
+		if readErr != nil || !busy.Lock.Busy || busy.Lock.Operation != "background sync" || busy.SuggestedCommand != "hotwatcher recovery resume" {
 			t.Fatalf("stale hard-sync marker was reported as the active operation: %+v, %v", busy, readErr)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WithLockNamed(c, "hard-sync", func() error {
+		active, readErr := e.RecoveryStatus()
+		if readErr != nil || active.SuggestedCommand != "дождитесь завершения hard-sync" {
+			t.Fatalf("running hard-sync was reported as interrupted: %+v, %v", active, readErr)
 		}
 		return nil
 	}); err != nil {
@@ -71,5 +80,51 @@ func TestHardSyncProgressKeepsStartTimeAcrossStages(t *testing.T) {
 	p, err := e.HardSyncProgress()
 	if err != nil || p.StartedAt != time.Date(2026, 9, 25, 10, 0, 0, 0, time.UTC) || p.UpdatedAt.Sub(p.StartedAt) != time.Minute || !p.XKeenMayBeStopped {
 		t.Fatalf("invalid persisted progress: %+v, %v", p, err)
+	}
+}
+
+func TestHardSyncRecoveryRequiresConsistentState(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		corrupt func(*Engine, *fakeRuntime) error
+	}{
+		{name: "saved and live routing agree"},
+		{name: "pending key transaction", corrupt: func(e *Engine, _ *fakeRuntime) error {
+			return os.WriteFile(e.journalPath(), []byte("pending"), 0600)
+		}},
+		{name: "generated file differs", corrupt: func(e *Engine, _ *fakeRuntime) error {
+			return os.WriteFile(outputFile(e.C), []byte("{}"), 0600)
+		}},
+		{name: "saved key missing from runtime", corrupt: func(e *Engine, r *fakeRuntime) error {
+			saved, err := e.state()
+			if err == nil {
+				delete(r.tags, saved.Selected)
+			}
+			return err
+		}},
+		{name: "balancer pin differs", corrupt: func(_ *Engine, r *fakeRuntime) error {
+			r.override = "different"
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, runtime, _ := setupEngine(t)
+			if err := WithLock(e.C, func() error {
+				if err := e.Sync(true); err != nil {
+					return err
+				}
+				if tc.corrupt != nil {
+					if err := tc.corrupt(e, runtime); err != nil {
+						return err
+					}
+				}
+				if err := e.CheckHardSyncRecoveryState(); (err != nil) != (tc.corrupt != nil) {
+					t.Fatalf("verification error = %v, want failure %v", err, tc.corrupt != nil)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

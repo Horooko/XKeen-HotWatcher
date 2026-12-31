@@ -153,6 +153,9 @@ func (e *Engine) urlTestNodeProgress(node Node, progress func(URLTestReport)) (U
 	if err := e.stopIfRequested(); err != nil {
 		return report, err
 	}
+	if err := e.saveKeyURLCheck(report, sites); err != nil {
+		e.event("key_url_check_write_failed", map[string]any{"tag": node.Tag})
+	}
 	if !report.Passed {
 		return report, errors.New("URL Test: один или несколько сайтов не открылись через этот ключ")
 	}

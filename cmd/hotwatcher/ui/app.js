@@ -7,10 +7,17 @@
   let keyRowsSnapshot;
   let updatePolicyDirty = false;
   let updatePolicyRevision = 0;
+  let subscriptionIntervalDirty = false;
   let activeJob = 0;
   let liveReport = null;
   let lastReport = null;
   let refreshing = false;
+  let refreshAgain = false;
+  const priorityDrafts = new Map();
+  let savingPriorities = false;
+  const selectedPriorityKeys = new Set();
+  let visiblePriorityKeys = [];
+  let priorityKeys = new Map();
   let systemRefreshing = false;
   let activityRefreshing = false;
   let currentActivity = null;
@@ -22,6 +29,7 @@
   let currentLAN = null;
   let statusReport = null;
   let statusReportLoading = false;
+  let savingURLMonitor = false;
   const pageTitles = { overview: "Обзор подключения", keys: "Управление ключами", "url-test": "Проверка сайтов", dns: "DNS Xray", statuses: "Отчёт о состоянии", system: "XKeen и Xray", updates: "Обновления" };
 
   async function api(path, options = {}) {
@@ -122,7 +130,7 @@
     box.className = "operation-banner " + state;
     text("operationTitle", title);
     text("operationMessage", message);
-    text("operationIcon", state === "succeeded" ? "✓" : state === "failed" ? "!" : "↻");
+    $("operationIcon").replaceChildren(uiIcon(state === "succeeded" ? "check" : state === "failed" ? "warning" : "refresh"));
   }
   function showLogin(error) {
     sitesDirty = false;
@@ -133,6 +141,8 @@
     webJob = null;
     liveReport = null;
     dnsCatalogDirty = false;
+    priorityDrafts.clear();
+    selectedPriorityKeys.clear();
     currentLAN = null;
     previousLAN = null;
     statusReport = null;
@@ -184,6 +194,18 @@
     if (content != null) el.textContent = content;
     return el;
   }
+  function uiIcon(name) {
+    const namespace = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(namespace, "svg");
+    const use = document.createElementNS(namespace, "use");
+    svg.setAttribute("class", "ui-icon");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    use.setAttribute("href", "#hw-icon-" + name);
+    svg.append(use);
+    return svg;
+  }
+
   function renderStatusReport(report) {
     const checklist = $("statusReportChecklist");
     checklist.replaceChildren();
@@ -211,7 +233,8 @@
         const list = make("div", "status-check-list");
         for (const check of items) {
           const row = make("div", "status-check-row " + check.state);
-          const icon = make("span", "status-check-icon", check.state === "ok" ? "✓" : check.state === "issue" ? "!" : check.state === "unknown" ? "?" : "i");
+          const icon = make("span", "status-check-icon");
+          icon.append(uiIcon(({ ok: "check", issue: "warning", unknown: "unknown" })[check.state] || "info"));
           icon.setAttribute("aria-hidden", "true");
           const body = make("div", "status-check-body");
           body.append(make("strong", "", check.title || "Проверка"));
@@ -280,17 +303,120 @@
       Tag: String(key.tag ?? key.Tag ?? ""),
       Name: String(key.name ?? key.Name ?? ""),
       Checked: key.checked ?? key.Checked ?? false,
-      Verified: key.verified ?? key.Verified ?? false
+      Verified: key.verified ?? key.Verified ?? false,
+      Priority: key.priority ?? key.Priority ?? 0,
+      URLCheck: key.url_check ?? key.URLCheck
     }));
   }
+  function priorityNumber(value) {
+    return /^[0-9]{1,3}$/.test(value) && Number(value) <= 100 ? Number(value) : null;
+  }
+
+  function updatePriorityToolbar() {
+    const select = $("selectVisibleKeys");
+    const visibleSelected = visiblePriorityKeys.filter((tag) => selectedPriorityKeys.has(tag)).length;
+    select.checked = visiblePriorityKeys.length > 0 && visibleSelected === visiblePriorityKeys.length;
+    select.indeterminate = visibleSelected > 0 && !select.checked;
+    select.disabled = savingPriorities || visiblePriorityKeys.length === 0;
+    text("keySelectionCount", "Выделено " + selectedPriorityKeys.size);
+    const bulk = $("bulkKeyPriority");
+    const bulkValue = priorityNumber(bulk.value);
+    bulk.disabled = savingPriorities;
+    bulk.setAttribute("aria-invalid", String(bulkValue == null));
+    $("applyBulkKeyPriority").disabled = savingPriorities || selectedPriorityKeys.size === 0 || bulkValue == null;
+    const invalid = [...priorityDrafts.values()].some((value) => priorityNumber(value) == null);
+    const count = priorityDrafts.size;
+    $("saveKeyPriorities").disabled = savingPriorities || count === 0 || invalid;
+    text("saveKeyPriorities", savingPriorities ? "Сохраняю…" : count ? `Сохранить изменения (${count})` : "Сохранить изменения");
+    $("keyPriorityFeedback").textContent = invalid ? "Укажите целые значения от 0 до 100." : "";
+  }
+
+  function setPriorityDraft(tag, value) {
+    if (priorityNumber(value) === priorityKeys.get(tag)?.Priority) priorityDrafts.delete(tag);
+    else priorityDrafts.set(tag, value);
+  }
+
+  async function saveKeyPriorities() {
+    if (savingPriorities || !priorityDrafts.size) return;
+    const batch = [...priorityDrafts.entries()];
+    if (batch.some(([, value]) => priorityNumber(value) == null)) return;
+    const priorities = Object.fromEntries(batch.map(([tag, value]) => [tag, priorityNumber(value)]));
+    const previousSession = csrf;
+    savingPriorities = true;
+    renderKeys(current?.keys);
+    try {
+      await api("/api/key-priorities", { method: "PUT", body: JSON.stringify({ priorities }) });
+      if (!csrf || csrf !== previousSession) return;
+      for (const [tag] of batch) priorityDrafts.delete(tag);
+      showBanner("Приоритеты сохранены", `Ключей: ${batch.length}. Порядок изменится при следующем автовыборе.`, "succeeded");
+      await refresh(true);
+    } catch (error) {
+      if (csrf && csrf === previousSession) showBanner("Не удалось сохранить приоритеты", error.message, "failed");
+    } finally {
+      savingPriorities = false;
+      if (current?.keys && csrf && csrf === previousSession) {
+        keyRowsSnapshot = null;
+        renderPolledKeys(current.keys);
+      }
+    }
+  }
+
+  function keyPriorityEditor(key, name) {
+    const form = make("form", "key-priority-editor");
+    const input = make("input", "key-priority-input");
+    input.type = "number";
+    input.min = "0";
+    input.max = "100";
+    input.step = "1";
+    input.inputMode = "numeric";
+    input.dataset.priorityTag = key.Tag;
+    input.setAttribute("aria-label", "Приоритет: " + name);
+    input.setAttribute("aria-describedby", "keyOrderHint");
+    const saved = String(key.Priority);
+    input.value = priorityDrafts.get(key.Tag) ?? saved;
+    input.disabled = savingPriorities;
+    function describeInput() {
+      input.setAttribute("aria-invalid", String(priorityNumber(input.value) == null));
+      input.classList.toggle("draft", priorityDrafts.has(key.Tag));
+    }
+    input.addEventListener("input", () => {
+      setPriorityDraft(key.Tag, input.value);
+      describeInput();
+      updatePriorityToolbar();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      input.value = saved;
+      setPriorityDraft(key.Tag, saved);
+      describeInput();
+      updatePriorityToolbar();
+    });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      return saveKeyPriorities();
+    });
+    form.append(input);
+    describeInput();
+    return { form, input };
+  }
+
   function renderKeys(inventory) {
     const keys = inventoryKeys(inventory);
+    priorityKeys = new Map(keys.filter((key) => key.Tag).map((key) => [key.Tag, key]));
+    visiblePriorityKeys = [];
+    for (const tag of selectedPriorityKeys) if (!priorityKeys.has(tag)) selectedPriorityKeys.delete(tag);
+    for (const [tag, value] of priorityDrafts) {
+      if (!priorityKeys.has(tag) || priorityNumber(value) === priorityKeys.get(tag).Priority) priorityDrafts.delete(tag);
+    }
     const live = current?.status?.api_reachable === true && current?.status?.balancer_api_reachable === true && current?.status?.selected_present === true && current?.status?.balancer_pin_matches === true && current?.system?.xray_running === true;
     const body = $("keysBody");
     const rows = document.createDocumentFragment();
+    const focusedPriorityTag = document.activeElement?.dataset?.priorityTag;
+    let priorityFocus = null;
+    const selectionBlocked = !!current?.recovery?.pending_transaction;
     const fromSubscription = keys.filter((key) => key.Latest).length;
     const retained = keys.filter((key) => key.Applied && !key.Latest).length;
-    const sourceNote = inventory?.FetchedAt ? `Последняя загрузка ${dateLabel(inventory.FetchedAt)}: ${fromSubscription} из подписки${retained ? ` · ${retained} вне последней загрузки` : ""}. Названия показаны из ответа подписки.` : "Из сохранённого состояния; свежей загрузки подписки нет.";
+    const sourceNote = inventory?.FetchedAt ? `Последняя загрузка ${dateLabel(inventory.FetchedAt)}: ${fromSubscription} из подписки${retained ? ` · ${retained} вне последней загрузки` : ""}.` : "Из сохранённого состояния; свежей загрузки подписки нет.";
     text("keysNote", inventory?.Note ? `${inventory.Note} ${sourceNote}` : sourceNote);
     const query = $("keySearch").value.trim().toLocaleLowerCase("ru-RU");
     let visible = 0;
@@ -298,16 +424,49 @@
       const name = key.Name || key.Tag || "Без имени";
       if (query && !(name + " " + key.Tag).toLocaleLowerCase("ru-RU").includes(query)) continue;
       visible++;
+      if (key.Tag) visiblePriorityKeys.push(key.Tag);
       const row = make("tr");
-      const identity = make("td");
+      row.setAttribute("role", "row");
+      row.className = key.Selected ? "key-row selected" : "key-row";
+      const identity = make("td", "key-identity");
       const identityWrap = make("div", "key-name");
       const identityText = make("span");
       identityText.append(make("strong", "", name + (key.Emergency ? " · Аварийная пометка" : "")), make("small", "mono", key.Tag || "—"));
+      if (key.Tag) {
+        const choose = make("input", "key-row-checkbox");
+        choose.type = "checkbox";
+        choose.checked = selectedPriorityKeys.has(key.Tag);
+        choose.disabled = savingPriorities;
+        choose.setAttribute("aria-label", "Выделить ключ: " + name);
+        choose.addEventListener("change", () => {
+          if (choose.checked) selectedPriorityKeys.add(key.Tag);
+          else selectedPriorityKeys.delete(key.Tag);
+          updatePriorityToolbar();
+        });
+        identityWrap.append(choose);
+      }
       identityWrap.append(identityText); identity.append(identityWrap);
-      const state = make("td");
-      state.append(make("span", "pill " + (key.Selected && live ? "" : key.Applied ? "muted" : "warning"), key.Selected ? (live ? "Выбран в Xray" : "Сохранённый выбор") : key.Applied ? "В файле" : "Не применён"));
-      const checked = make("td");
-      checked.append(make("span", "pill " + (key.Verified ? "" : key.Checked ? "bad" : "muted"), key.Verified ? "Проверен без VPN" : key.Checked ? "Не прошёл" : "Нет данных"));
+      const state = make("td", "key-state");
+      state.append(make("span", "pill " + (key.Selected && live ? "" : key.Applied ? "muted" : "warning"), key.Selected ? (live ? "Выбран в Xray" : "Сохранённый выбор") : key.Applied ? "В рабочем списке" : "Из подписки"));
+      const checked = make("td", "key-check");
+      const evidence = key.URLCheck;
+      if (evidence && typeof evidence.passed === "boolean") {
+        const result = make("span", "pill " + (evidence.passed ? "" : "bad"), evidence.passed ? "URL Test пройден" : "URL Test не пройден");
+        checked.append(result);
+        if (evidence.time) {
+          const checkedAt = make("time", "key-check-time", dateLabel(evidence.time));
+          checkedAt.dateTime = evidence.time;
+          checked.append(checkedAt);
+        }
+      } else {
+        checked.append(make("span", "pill " + (key.Verified ? "" : key.Checked ? "bad" : "muted"), key.Verified ? "Проверен без VPN" : key.Checked ? "Не прошёл" : "Не проверен"));
+      }
+      const priority = make("td", "key-priority");
+      if (key.Tag) {
+        const editor = keyPriorityEditor(key, name);
+        priority.append(editor.form);
+        if (key.Tag === focusedPriorityTag) priorityFocus = editor.input;
+      }
       const actions = make("td", "actions-col");
       const group = make("div", "inline-actions");
       if (key.Applied) {
@@ -317,12 +476,6 @@
           test.addEventListener("click", () => startAction("url-test", key.Tag));
           group.append(test);
         }
-        if (!key.Selected) {
-          const select = make("button", "row-button select", "Выбрать");
-          select.type = "button";
-          select.addEventListener("click", () => startAction("select", key.Tag));
-          group.append(select);
-        }
         if (key.Selected && current?.status?.selection_mode !== "manual") {
           const pin = make("button", "row-button", "Закрепить");
           pin.type = "button";
@@ -330,17 +483,26 @@
           group.append(pin);
         }
       }
+      if ((key.Applied || key.Latest) && !key.Selected) {
+        const select = make("button", "row-button select", key.Applied ? "Выбрать" : "Добавить и выбрать");
+        select.type = "button";
+        select.disabled = selectionBlocked;
+        select.addEventListener("click", () => startAction("select", key.Tag));
+        group.append(select);
+      }
       actions.append(group);
-      row.append(identity, state, checked, actions);
+      for (const cell of [identity, state, checked, priority, actions]) cell.setAttribute("role", "cell");
+      row.append(identity, state, checked, priority, actions);
       rows.append(row);
     }
     body.replaceChildren(rows);
+    priorityFocus?.focus({ preventScroll: true });
     text("keyCount", query ? `Найдено ${visible} из ${keys.length}` : `Всего ключей ${keys.length}`);
     $("keyTable").hidden = visible === 0;
-    $("keyTableHint").hidden = visible === 0;
     $("keysEmpty").hidden = visible !== 0;
     text("keysEmptyText", query ? "По этому запросу ключи не найдены." : "Список ключей пуст.");
     $("clearKeySearch").hidden = !query;
+    updatePriorityToolbar();
   }
 
   function renderPolledKeys(inventory) {
@@ -349,7 +511,7 @@
     const snapshot = JSON.stringify([
       Keys, FetchedAt, Note, SkippedTLS, status.selection_mode, status.api_reachable,
       status.balancer_api_reachable, status.selected_present, status.balancer_pin_matches,
-      current.system?.xray_running
+      current.system?.xray_running, current.recovery?.pending_transaction
     ]);
     if (snapshot === keyRowsSnapshot) return;
     renderKeys(inventory);
@@ -370,7 +532,8 @@
     input.spellcheck = false;
     input.setAttribute("aria-label", "Домен сайта " + (rows.children.length + 1));
     input.addEventListener("input", () => { sitesDirty = true; });
-    const remove = make("button", "site-remove", "×");
+    const remove = make("button", "site-remove");
+    remove.append(uiIcon("close"));
     remove.type = "button";
     remove.setAttribute("aria-label", "Удалить сайт");
     remove.addEventListener("click", () => { row.remove(); sitesDirty = true; updateSiteCount(); });
@@ -452,13 +615,17 @@
   function renderOverview(data) {
     current = data;
     const monitor = data.url_monitor || {};
-    $("urlMonitorEnabled").checked = monitor.enabled === true;
+    if (!savingURLMonitor) {
+      for (const id of ["urlMonitorEnabled", "pinnedURLMonitor"]) $(id).checked = monitor.enabled === true;
+    }
     const progress = monitor.total_keys ? ` · ключей ${monitor.checked_keys || 0}/${monitor.total_keys}` : "";
     const last = monitor.checked_at && !String(monitor.checked_at).startsWith("0001-") ? " · " + dateLabel(monitor.checked_at) : "";
     text("urlMonitorState", (monitor.message || "Ожидание фоновой проверки") + (monitor.site ? " · " + siteName(monitor.site) : "") + progress + last);
     const monitorResults = document.createDocumentFragment();
     for (const result of monitor.results || []) {
-      monitorResults.append(make("div", "result-item", (result.ok ? "✓ " : "× ") + (result.name || result.tag)));
+      const row = make("div", "result-item monitor-result");
+      row.append(uiIcon(result.ok ? "check" : "close"), make("span", "", (result.ok ? "Успешно: " : "Сбой: ") + (result.name || result.tag)));
+      monitorResults.append(row);
     }
     $("urlMonitorResults").replaceChildren(monitorResults);
     const status = data.status || {};
@@ -489,22 +656,28 @@
     text("testMetric", String((data.sites || []).length));
     text("testDetail", "Обязательных сайтов");
     text("syncMetric", timeAgo(keys.LastCheckAgo));
-    text("syncDetail", keys.LastCheckSuccess === false ? "Последняя проверка с ошибкой" : "Последняя проверка подписки");
+    renderSubscriptionSchedule(data.subscription_schedule, status.hold, keys.LastCheckSuccess);
     text("configState", status.disk_matches_state === true ? "Согласована" : status.adopted ? "Нужна проверка" : "Не настроена");
     text("configDetail", status.disk_matches_state === true ? "Файл ключей совпадает с сохранённым состоянием" : "Откройте hotwatcher status в терминале");
     const recovery = data.recovery || {};
+    const hardSyncRunning = !!recovery.lock?.busy && recovery.lock.operation === "hard-sync";
     const interrupted = !!recovery.pending_transaction || !!recovery.hard_sync;
-    text("recoveryState", interrupted ? "Нужны действия" : "В норме");
-    text("recoveryDetail", recovery.suggested_command || "Незавершённых операций нет");
-    text("holdState", status.hold ? "Обновление подписки приостановлено" : "Фоновая синхронизация включена");
+    text("recoveryState", hardSyncRunning ? "Прямая синхронизация" : interrupted ? "Ожидает восстановления" : "В норме");
+    text("recoveryDetail", hardSyncRunning ? "Дождитесь завершения синхронизации." : recovery.pending_transaction ?
+      "Завершите или откатите применение ключей." : recovery.hard_sync ?
+      "Проверка закроет журнал после подтверждения Xray и правил LAN. При необходимости она запустит XKeen." : "Незавершённых операций нет.");
+    $("recoveryActions").hidden = !interrupted || hardSyncRunning;
     $("holdOnButton").disabled = !!status.hold;
     $("holdOffButton").disabled = !status.hold;
     $("adoptButton").disabled = !!status.adopted;
-    $("recoverButton").disabled = !recovery.pending_transaction || !!recovery.hard_sync;
-    $("abortButton").disabled = !recovery.pending_transaction || !!recovery.hard_sync;
+    $("recoverButton").disabled = !interrupted || hardSyncRunning;
+    $("abortButton").hidden = !recovery.pending_transaction;
+    $("abortButton").disabled = !recovery.pending_transaction || hardSyncRunning;
     const manual = status.selection_mode === "manual";
-    text("modeTitle", manual ? "Закреплён вручную" : "Автовыбор включён");
-    text("modeDescription", manual ? "Текущий ключ закреплён вручную; фоновая синхронизация и проверки приостановлены. При ошибке проверки включение Auto не снимет закрепление." : "Текущий ключ сохраняется, пока другой не пройдёт проверки и условия переключения. Повторная проверка всех ключей может занять несколько минут и тоже оставить прежний выбор.");
+    text("modeTitle", manual ? "Закреплён вручную" : status.balancer_pin_matches === true && selected ? "Закреплён автоматически" : "Автовыбор включён");
+    text("modeSelectedKey", selected?.Name || "");
+    $("modeSelectedKey").hidden = !selected;
+    text("modeDescription", monitor.enabled ? "Синхронизация сохраняет текущий ключ, пока он есть в списке. URL Test может заменить его, если два сайта недоступны и оба отвечают через проверенную замену." : manual ? "Ручное закрепление сохраняет текущий ключ. Фоновый URL Test выключен." : "Автовыбор может сохранить прежний выбор после проверки соединения. Фоновый URL Test выключен.");
     $("pinSelectedButton").disabled = !selected || manual;
     text("autoButton", manual ? "Включить автовыбор" : "Повторить выбор");
     $("autoButton").disabled = !status.adopted;
@@ -523,12 +696,20 @@
     }
     const keyWarnings = [];
     if (keys.SkippedTLS > 0) keyWarnings.push(`Пропущено строк VLESS+TLS: ${keys.SkippedTLS}. Для их импорта включите allow_tls_nodes в config.json.`);
-    if (recovery.pending_transaction) keyWarnings.push("Есть незавершённое применение ключей. До завершения или отмены транзакции смена ключа и автовыбор заблокированы.");
-    if (recovery.hard_sync) keyWarnings.push("Сохранился журнал hard-sync" + (recovery.hard_sync.stage ? " (этап: " + recovery.hard_sync.stage + ")" : "") + ". Сам этот журнал не блокирует смену ключа и не подтверждает работу прокси. " + (recovery.suggested_command ? "Состояние: " + recovery.suggested_command + ". " : ""));
-    if (keys.LastCheckSuccess === false) keyWarnings.push("Последняя синхронизация завершилась ошибкой; сохранённый список ключей не подтверждает успешные проверки.");
-    if (list.length && !list.some((key) => key.Checked || key.Verified)) keyWarnings.push("У всех " + list.length + " ключей нет результатов проверки. «Нет данных» не означает, что ключи не работают.");
-    $("keysWarning").hidden = keyWarnings.length === 0;
-    $("keysWarning").replaceChildren(...keyWarnings.map((warning) => make("li", "", warning)));
+    if (keys.LastCheckSuccess === false && !hardSyncRunning) keyWarnings.push("Последняя синхронизация завершилась ошибкой.");
+    const warningsList = keyWarnings.map((warning) => make("li", "", warning));
+    if (hardSyncRunning) warningsList.push(make("li", "", "Прямая синхронизация выполняется."));
+    else if (interrupted) {
+      const warning = make("li", "", recovery.pending_transaction ?
+        "Применение ключей прервано. Для смены ключа сначала завершите или откатите операцию. " :
+        "Сохранился журнал прерванной прямой синхронизации (hard-sync). ");
+      const link = make("a", "warning-link", "Восстановление в разделе «Система»");
+      link.href = "#system";
+      warning.append(link);
+      warningsList.push(warning);
+    }
+    $("keysWarning").hidden = warningsList.length === 0;
+    $("keysWarning").replaceChildren(...warningsList);
     renderPolledKeys(keys);
     renderSites(data.sites || []);
     renderResults(liveReport || data.last_test, !!liveReport);
@@ -539,15 +720,59 @@
     text("warningList", warnings.join(" · "));
   }
 
-  async function refresh() {
-    if (refreshing) return;
+  async function refresh(force = false) {
+    if (refreshing) {
+      refreshAgain ||= force;
+      return;
+    }
     refreshing = true;
     try {
       const data = await api("/api/overview");
       if (csrf) renderOverview(data);
     } catch (error) { showBanner("Не удалось обновить панель", error.message, "failed"); }
-    finally { refreshing = false; }
+    finally {
+      refreshing = false;
+      if (refreshAgain) {
+        refreshAgain = false;
+        if (csrf) void refresh();
+      }
+    }
   }
+  function renderSubscriptionSchedule(schedule, hold, lastSuccess) {
+    const label = ({ disabled: "Автосинхронизация выключена", paused: "Фоновые задачи приостановлены", held: "Автосинхронизация на паузе", recovery: "Требуется восстановление", static: "Включён статический ключ", not_adopted: "Hot Watcher ещё не подключён", unavailable: "Расписание недоступно", due: "Автосинхронизация ожидает запуска" })[schedule?.state] ||
+      (schedule?.next_at ? "Следующая автосинхронизация " + dateLabel(schedule.next_at) : "Плановая синхронизация");
+    text("syncDetail", (lastSuccess === false ? "Последняя проверка с ошибкой. " : "") + label);
+    text("holdState", hold ? "Обновление подписки приостановлено" : label);
+    if (!subscriptionIntervalDirty && schedule?.state !== "unavailable" && Number.isInteger(schedule?.interval_minutes)) {
+      $("subscriptionInterval").value = String(schedule.interval_minutes);
+    }
+  }
+  $("subscriptionInterval").addEventListener("input", () => { subscriptionIntervalDirty = true; });
+  $("subscriptionScheduleForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const field = $("subscriptionInterval");
+    const button = $("saveSubscriptionInterval");
+    if (button.disabled) return;
+    const minutes = Number(field.value);
+    if (!field.value.trim() || !Number.isSafeInteger(minutes) || minutes < 0) return;
+    const feedback = $("subscriptionScheduleFeedback");
+    feedback.hidden = false;
+    feedback.textContent = "Сохраняю…";
+    button.disabled = true;
+    field.disabled = true;
+    try {
+      const schedule = await api("/api/subscription/schedule", { method: "PUT", body: JSON.stringify({ interval_minutes: minutes }) });
+      renderSubscriptionSchedule(schedule, current?.status?.hold, current?.keys?.LastCheckSuccess);
+      feedback.textContent = minutes === 0 ? "Автосинхронизация выключена" : "Интервал сохранён";
+      await refresh(true);
+      subscriptionIntervalDirty = false;
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      field.disabled = false;
+      button.disabled = false;
+    }
+  });
   function renderLAN(lan) {
     if (!lan) return;
     currentLAN = lan;
@@ -665,11 +890,11 @@
     } else if (job.action === "dns-verify") {
       lines = ["Файл: " + (result.config_file || "—"), "Прямой маршрут: " + (result.direct?.success ? "DNS ответил" : result.direct?.reason || "нет ответа"), "Выбранный VLESS: " + (result.selected_vless?.success ? "DNS ответил" : result.selected_vless?.reason || "не проверен"), result.scope || ""];
     } else if (job.action === "doctor-network") {
-      lines = (result.checks || []).map(c => `${c.ok ? "✓" : "!"} ${c.name}: ${c.detail}${c.action ? ` · ${c.action}` : ""}`);
+      lines = (result.checks || []).map(c => `${c.ok ? "ОК" : "Сбой"} · ${c.name}: ${c.detail}${c.action ? ` · ${c.action}` : ""}`);
     } else if (job.action === "doctor") {
-      lines = Object.entries(result.checks || {}).map(([name, ok]) => `${ok ? "✓" : "!"} ${name}`);
+      lines = Object.entries(result.checks || {}).map(([name, ok]) => `${ok ? "ОК" : "Сбой"} · ${name}`);
     } else if (job.action === "startup-check") {
-      const format = (title, check) => `${check?.skipped ? "—" : check?.ok ? "✓" : "!"} ${title}: ${(check?.lines || []).join(" · ") || "нет вывода"}`;
+      const format = (title, check) => `${check?.skipped ? "Пропущено" : check?.ok ? "ОК" : "Сбой"} · ${title}: ${(check?.lines || []).join(" · ") || "нет вывода"}`;
       lines = [format("Xray -xtest", result.config_test), format("XKeen PBR", result.pbr_status), format("Entware proxy", result.proxy_status), `Метка генерируемых VLESS: ${result.outbound_mark || "не задана"}`];
       if (!result.config_test?.ok && !result.config_test?.skipped) lines.push("Конфигурация Xray не прошла проверку.");
       lines.push("Проверка конфигурации отдельным Xray пропущена; доступность API проверяется отдельно.");
@@ -691,10 +916,12 @@
     } else if (job.action === "plan") {
       lines = [`Поддерживаемых ключей: ${result.supported_nodes ?? 0}`, `Новых или изменённых: ${result.new_or_changed ?? 0}`, `Не-VLESS записей пропущено: ${result.ignored_non_vless ?? 0}`, `Конфигурация изменится: ${result.configuration_changed ? "да" : "нет"}`];
     } else if (job.action === "sync") {
-      lines = [`Из подписки: ${result.fetched_nodes ?? "?"}${result.fetched_at ? ` · ${dateLabel(result.fetched_at)}` : ""}`, `Применено: ${result.applied_nodes ?? "?"}`, `С аварийной пометкой: ${result.emergency_nodes ?? "?"}`, `Обновлено названий: ${result.renamed_nodes ?? "?"}`];
+      lines = [`Из подписки: ${result.fetched_nodes ?? "?"}${result.fetched_at ? ` · ${dateLabel(result.fetched_at)}` : ""}`, `Применено из подписки: ${result.applied_nodes ?? "?"}`, `Новых ключей в ответе: ${result.new_nodes ?? "?"}`, `Обновлено названий: ${result.renamed_nodes ?? "?"}`, `Убрано из рабочего списка: ${result.removed_nodes ?? "?"}`];
       if (result.skipped_tls > 0) lines.push(`Пропущено строк VLESS+TLS: ${result.skipped_tls}. Параметр allow_tls_nodes выключен.`);
+      if (result.skipped_other > 0) lines.push(`Пропущено записей других протоколов: ${result.skipped_other}.`);
+      if (result.duplicate_rows > 0) lines.push(`Совпадающих конфигураций в ответе: ${result.duplicate_rows}. Каждая добавляется один раз.`);
     } else if (job.action === "keys-check") {
-      lines = (result.Keys || []).map(k => `${k.Active ? "●" : "○"} ${k.Name || k.Tag}: ${k.PingMS == null ? "нет ответа" : Math.round(k.PingMS) + " мс"}`);
+      lines = (result.Keys || []).map(k => `${k.Active ? "Активный ключ" : "Ключ"} · ${k.Name || k.Tag}: ${k.PingMS == null ? "нет ответа" : Math.round(k.PingMS) + " мс"}`);
       if (result.APIWarning) lines.unshift(result.APIWarning);
     }
     if (lines.length) {
@@ -764,7 +991,12 @@
         await refreshActivity();
         return;
       }
-      showBanner(job.state === "succeeded" ? "Операция завершена" : "Операция не выполнена", job.message, job.state);
+      if (job.id !== expectedID) {
+        await refresh();
+        await refreshActivity();
+        return;
+      }
+      showBanner(job.state === "succeeded" ? (job.action === "sync" ? "Подписка синхронизирована" : "Операция завершена") : "Операция не выполнена", job.message, job.state);
       if (job.report?.results?.length) renderResults(job.report);
       renderJobResult(job);
       await refresh();
@@ -809,18 +1041,25 @@
     } catch (error) { showBanner("Политика обновлений", error.message, "failed"); }
     finally { button.disabled = false; }
   }
-  async function saveURLMonitor() {
-    const checkbox = $("urlMonitorEnabled");
-    const enabled = checkbox.checked;
-    checkbox.disabled = true;
+  async function saveURLMonitor(enabled) {
+    if (savingURLMonitor) return;
+    const checkboxes = [$("urlMonitorEnabled"), $("pinnedURLMonitor")];
+    savingURLMonitor = true;
+    for (const checkbox of checkboxes) {
+      checkbox.checked = enabled;
+      checkbox.disabled = true;
+    }
     try {
       await api("/api/url-monitor", { method: "PUT", body: JSON.stringify({ enabled }) });
-      showBanner("Фоновый URL Test", enabled ? "Проверка каждые 15 секунд включена. Разрешена автоматическая замена ключа при повторной ошибке сайта." : "Фоновая проверка выключена.", "succeeded");
-      await refresh();
+      showBanner("Фоновый URL Test", enabled ? "Фоновая проверка включена и для закреплённого ключа." : "Фоновая проверка выключена.", "succeeded");
+      await refresh(true);
     } catch (error) {
-      checkbox.checked = !enabled;
+      for (const checkbox of checkboxes) checkbox.checked = !enabled;
       showBanner("Фоновый URL Test", error.message, "failed");
-    } finally { checkbox.disabled = false; }
+    } finally {
+      savingURLMonitor = false;
+      for (const checkbox of checkboxes) checkbox.disabled = false;
+    }
   }
   async function pinUpdate(version) {
     try {
@@ -864,7 +1103,9 @@
   $("syncButton").addEventListener("click", () => startAction("sync"));
   $("checkButton").addEventListener("click", () => startAction("check-key"));
   $("testSelectedButton").addEventListener("click", () => startAction("url-test"));
-  $("urlMonitorEnabled").addEventListener("change", saveURLMonitor);
+  for (const id of ["urlMonitorEnabled", "pinnedURLMonitor"]) {
+    $(id).addEventListener("change", () => saveURLMonitor($(id).checked));
+  }
   $("downloadReportButton").addEventListener("click", downloadReport);
   $("generateStatusReportButton").addEventListener("click", generateStatusReport);
   $("downloadStatusTextButton").addEventListener("click", () => downloadStatusReport("txt"));
@@ -904,6 +1145,22 @@ for (const [id, action] of Object.entries({ dnsOffButton: "dns-off", dnsVerifyBu
   $("saveSitesButton").addEventListener("click", saveSites);
   $("addSiteButton").addEventListener("click", () => { addSiteRow(); sitesDirty = true; });
   $("keySearch").addEventListener("input", () => renderKeys(current?.keys));
+  $("selectVisibleKeys").addEventListener("change", () => {
+    const selected = $("selectVisibleKeys").checked;
+    for (const tag of visiblePriorityKeys) {
+      if (selected) selectedPriorityKeys.add(tag);
+      else selectedPriorityKeys.delete(tag);
+    }
+    renderKeys(current?.keys);
+  });
+  $("bulkKeyPriority").addEventListener("input", updatePriorityToolbar);
+  $("applyBulkKeyPriority").addEventListener("click", () => {
+    const value = $("bulkKeyPriority").value;
+    if (savingPriorities || priorityNumber(value) == null) return;
+    for (const tag of selectedPriorityKeys) setPriorityDraft(tag, value);
+    renderKeys(current?.keys);
+  });
+  $("saveKeyPriorities").addEventListener("click", saveKeyPriorities);
   $("clearKeySearch").addEventListener("click", () => {
     $("keySearch").value = "";
     $("keySearch").focus();

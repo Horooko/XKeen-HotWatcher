@@ -152,13 +152,13 @@ func (e *Engine) Plan() (map[string]any, error) {
 // Sync must run under the filesystem lock. The selected node must pass an
 // end-to-end HTTP probe through the running core; unreachable nodes remain available for
 // future checks but are not selected.
-func (e *Engine) Sync(adopt bool) error { return e.sync(adopt, nil) }
+func (e *Engine) Sync(adopt bool) error { return e.sync(adopt, nil, nil, false) }
 
 // SyncPrepared applies an already downloaded and validated subscription. It is
 // used after a prepared subscription download.
-func (e *Engine) SyncPrepared(parsed Parsed) error { return e.sync(false, &parsed) }
+func (e *Engine) SyncPrepared(parsed Parsed) error { return e.sync(false, &parsed, nil, false) }
 
-func (e *Engine) sync(adopt bool, prepared *Parsed) error {
+func (e *Engine) sync(adopt bool, prepared *Parsed, result *SubscriptionSyncResult, keepCurrent bool) error {
 	if err := e.stopIfRequested(); err != nil {
 		return err
 	}
@@ -168,7 +168,7 @@ func (e *Engine) sync(adopt bool, prepared *Parsed) error {
 	}
 	if e.held() {
 		e.event("held", nil)
-		return nil
+		return ErrSubscriptionHeld
 	}
 	if e.pending() {
 		return errors.New("pending transaction exists: inspect status, then run recover or abort")
@@ -210,8 +210,13 @@ func (e *Engine) sync(adopt bool, prepared *Parsed) error {
 		}
 	}
 	if prepared == nil {
-		if cacheErr := e.SaveFetched(parsed, nil, false); cacheErr != nil {
-			e.event("fetched_inventory_write_failed", map[string]any{"message": cacheErr.Error()})
+		fetchedAt := e.Now()
+		if cacheErr := e.saveFetchedAt(parsed, nil, false, fetchedAt); cacheErr != nil {
+			e.event("fetched_inventory_write_failed", nil)
+			return errors.New("подписка загружена, но не удалось сохранить список ключей")
+		}
+		if result != nil {
+			result.recordDownload(s, parsed, fetchedAt)
 		}
 	}
 	nodes := append([]Node(nil), parsed.Nodes...)
@@ -233,6 +238,7 @@ func (e *Engine) sync(adopt bool, prepared *Parsed) error {
 		return errors.New("слишком много ключей с учётом закреплённого и аварийного; старый список сохранён")
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Tag < nodes[j].Tag })
+	preserveSelected := s != nil && (s.SelectionMode == "manual" || (keepCurrent && nodeIndex(nodes, s.Selected) >= 0))
 	tags, er := e.R.List()
 	if er != nil {
 		return er
@@ -263,8 +269,8 @@ func (e *Engine) sync(adopt bool, prepared *Parsed) error {
 			s = &updated
 			e.event("names_updated", map[string]any{"renamed_nodes": renamed})
 		}
-		if s.SelectionMode != "manual" && (e.C.SelectionPolicy == "latency" || e.VerifiedLatencies != nil) {
-			selected, probeErr := e.fastest(nodes, s.Selected, s.SelectedAt)
+		if !preserveSelected && (e.C.SelectionPolicy == "latency" || e.VerifiedLatencies != nil) {
+			selected, probeErr := e.bestVerifiedKey(nodes)
 			if probeErr != nil {
 				return probeErr
 			}
@@ -274,7 +280,7 @@ func (e *Engine) sync(adopt bool, prepared *Parsed) error {
 				}
 				return e.selectNode(selected, false, true)
 			}
-		} else if s.SelectionMode != "manual" {
+		} else if !preserveSelected {
 			node, ok := findNode(nodes, s.Selected)
 			if !ok {
 				return errors.New("выбранный ключ отсутствует")
@@ -310,14 +316,10 @@ func (e *Engine) sync(adopt bool, prepared *Parsed) error {
 		previousIdentity = legacyIdentity(oldFile, oldTarget)
 	}
 	selected := choose(nodes, oldTarget, previousIdentity, e.C.PreferredName)
-	if s != nil && s.SelectionMode == "manual" {
+	if preserveSelected {
 		selected = s.Selected
 	} else if e.C.SelectionPolicy == "latency" || e.VerifiedLatencies != nil {
-		selectedAt := time.Time{}
-		if s != nil && selected == s.Selected {
-			selectedAt = s.SelectedAt
-		}
-		selected, er = e.fastest(nodes, selected, selectedAt)
+		selected, er = e.bestVerifiedKey(nodes)
 		if er != nil {
 			return er
 		}
@@ -391,123 +393,51 @@ func (e *Engine) sync(adopt bool, prepared *Parsed) error {
 	if er = e.setVerified(oldTarget); er != nil {
 		return fmt.Errorf("transaction pending before staging: %w", er)
 	}
-	return e.commit(&t, false)
+	if er = e.commit(&t, false); er != nil {
+		return er
+	}
+	if t.Previous != nil && t.PreviousTarget != t.Next.Selected {
+		e.event("subscription_selection_changed", map[string]any{"from": t.PreviousTarget, "to": t.Next.Selected})
+	}
+	return nil
 }
 
-// fastest measures the complete HTTPS request through each VLESS
-// outbound. A manually imported emergency key is a fallback, not a normal
-// automatic candidate while subscription nodes exist. If the quickest node
-// fails the site check, try the next measured candidate before giving up.
-func (e *Engine) fastest(nodes []Node, fallback string, selectedAt time.Time) (string, error) {
-	hasSubscription := false
-	for _, n := range nodes {
-		if !n.Emergency {
-			hasSubscription = true
-			break
-		}
-	}
-	type candidate struct {
-		node    Node
-		latency time.Duration
-	}
-	measured := make([]candidate, 0, len(nodes))
-	currentLatency := time.Duration(0)
-	currentVerified := false
-	for _, n := range nodes {
-		if hasSubscription && n.Emergency {
-			continue
-		}
-		if err := e.stopIfRequested(); err != nil {
-			return "", err
-		}
-		latency, err := e.probeLatency(n)
-		if err != nil {
-			e.UnreachableCount++
-			continue
-		}
-		measured = append(measured, candidate{node: n, latency: latency})
-		if n.Tag == fallback {
-			currentLatency, currentVerified = latency, true
-		}
-	}
-	if err := e.stopIfRequested(); err != nil {
+// bestVerifiedKey checks subscription candidates in priority order. An
+// emergency key stays a fallback when subscription keys exist.
+func (e *Engine) bestVerifiedKey(nodes []Node) (string, error) {
+	ordered, err := e.rankedKeys(nodes)
+	if err != nil {
 		return "", err
-	}
-	if len(measured) == 0 {
-		if hasSubscription {
-			return "", errors.New("ни один ключ подписки не прошёл HTTPS-пробу; прежний выбор сохранён")
-		}
-		return "", errors.New("all active nodes failed HTTPS latency probes; old selection kept")
-	}
-	sort.Slice(measured, func(i, j int) bool {
-		if measured[i].latency == measured[j].latency {
-			if measured[i].node.Tag == fallback {
-				return true
-			}
-			if measured[j].node.Tag == fallback {
-				return false
-			}
-			return measured[i].node.Tag < measured[j].node.Tag
-		}
-		return measured[i].latency < measured[j].latency
-	})
-	preferred := measured[0].node.Tag
-	if preferred != fallback && currentVerified {
-		if age, ok := elapsed(e.Now(), selectedAt); ok && age < time.Duration(e.C.KeySwitchCooldownSeconds)*time.Second {
-			preferred = fallback
-		}
-		gain := currentLatency - measured[0].latency
-		minimum := time.Duration(e.C.KeySwitchMinImprovementMS) * time.Millisecond
-		percentage := currentLatency * time.Duration(e.C.KeySwitchMinImprovementPercent) / 100
-		if percentage > minimum {
-			minimum = percentage
-		}
-		if gain < minimum {
-			preferred = fallback
-		}
 	}
 	if _, err := e.URLTestSites(); err != nil {
 		return "", err
 	}
-	// Keep bounded work on small routers: one preferred key and at most two
-	// alternatives. Never switch solely because a latency probe succeeded.
-	ordered := make([]candidate, 0, min(3, len(measured)))
-	seen := make(map[string]bool, 3)
-	for _, candidate := range measured {
-		if candidate.node.Tag == preferred {
-			ordered = append(ordered, candidate)
-			seen[candidate.node.Tag] = true
+	hasSubscription := len(ordered) > 0 && !ordered[0].Emergency
+	checked := 0
+	for _, node := range ordered {
+		if hasSubscription && node.Emergency {
 			break
 		}
-	}
-	// A healthy incumbent must win over a slower second choice. If the
-	// quickest peer fails the site check, verify the incumbent before another
-	// peer, regardless of the peer ordering by latency.
-	if preferred != fallback {
-		for _, candidate := range measured {
-			if candidate.node.Tag == fallback {
-				ordered = append(ordered, candidate)
-				seen[candidate.node.Tag] = true
-				break
-			}
-		}
-	}
-	for _, candidate := range measured {
-		if !seen[candidate.node.Tag] && len(ordered) < 3 {
-			ordered = append(ordered, candidate)
-			seen[candidate.node.Tag] = true
-		}
-	}
-	for _, candidate := range ordered {
 		if err := e.stopIfRequested(); err != nil {
 			return "", err
 		}
-		if _, err := e.urlTestNode(candidate.node); err == nil {
-			return candidate.node.Tag, nil
+		if _, err := e.probeLatency(node); err != nil {
+			e.UnreachableCount++
+			continue
+		}
+		checked++
+		if _, err := e.urlTestNode(node); err == nil {
+			return node.Tag, nil
 		}
 		e.UnreachableCount++
 	}
-	return "", fmt.Errorf("URL Test не прошёл у %d проверенных кандидатов; прежний выбор сохранён", len(ordered))
+	if err := e.stopIfRequested(); err != nil {
+		return "", err
+	}
+	if checked == 0 {
+		return "", errors.New("ни один ключ не прошёл HTTPS-пробу; прежний выбор сохранён")
+	}
+	return "", fmt.Errorf("URL Test не прошёл у %d проверенных кандидатов; прежний выбор сохранён", checked)
 }
 func (e *Engine) setVerified(tag string) error {
 	if er := e.R.Override(tag); er != nil {
@@ -1008,6 +938,10 @@ func (e *Engine) Keys() (KeysReport, error) {
 	if !ok {
 		return report, errors.New("selected key is missing from active pool")
 	}
+	priorities, err := e.keyPriorities()
+	if err != nil {
+		return report, err
+	}
 	ordered := []Node{node}
 	for _, n := range s.Active {
 		if n.Tag != node.Tag {
@@ -1016,10 +950,7 @@ func (e *Engine) Keys() (KeysReport, error) {
 	}
 	sort.Slice(ordered[1:], func(i, j int) bool {
 		a, b := ordered[i+1], ordered[j+1]
-		if a.Name == b.Name {
-			return a.Tag < b.Tag
-		}
-		return a.Name < b.Name
+		return priorities.compare(a.Tag, safeLabel(a.Name), b.Tag, safeLabel(b.Name)) < 0
 	})
 	for _, n := range ordered {
 		m := KeyMeasurement{Name: safeLabel(n.Name), Tag: n.Tag, Active: n.Tag == s.Selected}
@@ -1064,6 +995,10 @@ func (e *Engine) Select(identifier string) error { return e.selectNode(identifie
 func (e *Engine) Pin(identifier string) error    { return e.selectNode(identifier, true, false) }
 
 func (e *Engine) selectNode(identifier string, pin, automatic bool) error {
+	return e.applySelection(identifier, pin, automatic, !pin)
+}
+
+func (e *Engine) applySelection(identifier string, pin, automatic, verifyHealth bool) error {
 	if err := e.ensureSubscriptionMode(); err != nil {
 		return err
 	}
@@ -1111,7 +1046,7 @@ func (e *Engine) selectNode(identifier string, pin, automatic bool) error {
 	if bal.Override != s.Selected {
 		return errors.New("live selection differs from saved state; run reconcile before select")
 	}
-	if !pin {
+	if verifyHealth {
 		if er = e.probe(node); er != nil {
 			return er
 		}
@@ -1145,7 +1080,7 @@ func (e *Engine) selectNode(identifier string, pin, automatic bool) error {
 }
 
 // CheckKey verifies the selected key independently of subscription downloads.
-// A failed selected key is replaced with the fastest freshly verified peer.
+// A failed selected key is replaced with a freshly verified peer in priority order.
 func (e *Engine) CheckKey() (string, error) {
 	if err := e.stopIfRequested(); err != nil {
 		return "", err
@@ -1205,46 +1140,38 @@ func (e *Engine) CheckKey() (string, error) {
 		}
 		return s.Selected, nil
 	}
-	type measuredCandidate struct {
-		tag     string
-		latency time.Duration
+	ordered, err := e.rankedKeys(s.Active)
+	if err != nil {
+		return "", err
 	}
-	var peers []measuredCandidate
-	for _, candidate := range s.Active {
+	checked := 0
+	var lastErr error
+	for _, peer := range ordered {
 		if err := e.stopIfRequested(); err != nil {
 			return "", err
 		}
-		if candidate.Tag == s.Selected || !tags[candidate.Tag] {
+		if peer.Tag == s.Selected || !tags[peer.Tag] {
 			continue
 		}
-		latency, probeErr := e.R.ProbeLatency(candidate)
-		if probeErr == nil {
-			peers = append(peers, measuredCandidate{candidate.Tag, latency})
+		if _, err := e.R.ProbeLatency(peer); err != nil {
+			continue
 		}
-	}
-	if len(peers) == 0 {
-		return "", errors.New("selected key failed HTTPS check; no verified replacement; old selection kept")
-	}
-	sort.Slice(peers, func(i, j int) bool {
-		if peers[i].latency == peers[j].latency {
-			return peers[i].tag < peers[j].tag
-		}
-		return peers[i].latency < peers[j].latency
-	})
-	var lastErr error
-	for _, peer := range peers[:min(3, len(peers))] {
-		if err := e.stopIfRequested(); err != nil {
-			return "", err
-		}
-		if lastErr = e.selectNode(peer.tag, false, false); lastErr == nil {
-			e.event("key_failover", map[string]any{"from": s.Selected, "to": peer.tag})
-			return peer.tag, nil
+		checked++
+		if lastErr = e.selectNode(peer.Tag, false, false); lastErr == nil {
+			e.event("key_failover", map[string]any{"from": s.Selected, "to": peer.Tag})
+			return peer.Tag, nil
 		}
 		if e.pending() {
 			return "", fmt.Errorf("применение запасного ключа прервано; требуется восстановление: %w", lastErr)
 		}
 	}
-	return "", fmt.Errorf("ни один из %d проверенных запасных ключей не применён; старый выбор сохранён: %w", min(3, len(peers)), lastErr)
+	if err := e.stopIfRequested(); err != nil {
+		return "", err
+	}
+	if checked == 0 {
+		return "", errors.New("selected key failed HTTPS check; no verified replacement; old selection kept")
+	}
+	return "", fmt.Errorf("ни один из %d проверенных запасных ключей не применён; старый выбор сохранён: %w", checked, lastErr)
 }
 func (e *Engine) Doctor() (map[string]any, error) {
 	result := map[string]any{"version": Version, "checks": map[string]bool{}, "secrets_printed": false}
@@ -1307,24 +1234,8 @@ func WithLockWaitNamed(c Config, operation string, timeout time.Duration, fn fun
 	}
 }
 func SafeLog(c Config, event string, fields map[string]any) { _ = logEvent(c.StateDir, event, fields) }
-func WriteLastCheck(c Config, ok bool) {
-	_ = atomicWrite(filepath.Join(c.StateDir, "last-check.json"), encode(map[string]any{"time": time.Now().UTC(), "success": ok}), 0600)
-}
-func NextSubscriptionCheck(c Config) time.Time {
-	b, err := readPrivateOptional(filepath.Join(c.StateDir, "next-subscription-check.json"))
-	if err != nil {
-		return time.Time{}
-	}
-	var v struct {
-		Next time.Time `json:"next"`
-	}
-	if json.Unmarshal(b, &v) != nil {
-		return time.Time{}
-	}
-	return v.Next
-}
-func WriteNextSubscriptionCheck(c Config, next time.Time) {
-	_ = atomicWrite(filepath.Join(c.StateDir, "next-subscription-check.json"), encode(map[string]any{"next": next}), 0600)
+func WriteLastCheck(c Config, ok bool) error {
+	return atomicWrite(filepath.Join(c.StateDir, "last-check.json"), encode(map[string]any{"time": time.Now().UTC(), "success": ok}), 0600)
 }
 func readPrivateOptional(path string) ([]byte, error) { return readPrivate(path, 4096) }
 

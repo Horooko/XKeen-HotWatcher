@@ -13,6 +13,10 @@ was subset with fontTools to the Unicode ranges declared in the panel stylesheet
 The [full license](cmd/hotwatcher/ui/hotwatcher-flags-OFL.txt) ships with the
 source and is served at `/assets/hotwatcher-flags-OFL.txt` by the embedded web panel.
 
+The web panel embeds [Lucide icons](https://lucide.dev/icons/) under the ISC
+license, including Feather-derived icons under the MIT license. Copyright and
+license notices appear in the HTML source with the embedded SVGs.
+
 Xray/XKeen are external runtime prerequisites and are not included in this archive.
 Their documentation/source links are in docs/SOURCES.md. No official endorsement
 by XTLS, XKeen, the old watcher author or Bungie is implied.

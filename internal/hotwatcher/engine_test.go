@@ -284,7 +284,7 @@ func TestRenameOnlyDoesNotMutateRuntimeOrFile(t *testing.T) {
 	}
 }
 
-func TestLatencySelectionChangesOnUnchangedSubscription(t *testing.T) {
+func TestAutomaticSelectionFallsBackWhenPriorityKeyFails(t *testing.T) {
 	e, r, raw := setupEngine(t)
 	*raw = uri(testUUID, "FI") + "\n" + uri("00000000-0000-4000-8000-000000000002", "DE")
 	if err := e.Sync(true); err != nil {
@@ -298,13 +298,15 @@ func TestLatencySelectionChangesOnUnchangedSubscription(t *testing.T) {
 	if other == s.Selected {
 		other = s.Active[1].Tag
 	}
-	r.latencies = map[string]time.Duration{s.Selected: 80 * time.Millisecond, other: 20 * time.Millisecond}
+	if err := e.SetKeyPriority(other, 10); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.Sync(false); err != nil {
 		t.Fatal(err)
 	}
 	s, _ = e.state()
 	if s.Selected != other || r.override != other || e.pending() {
-		t.Fatal("fastest verified node was not durably selected")
+		t.Fatal("highest priority verified node was not durably selected")
 	}
 	r.failedTags = map[string]bool{other: true}
 	if err := e.Sync(false); err != nil {
@@ -326,9 +328,9 @@ func TestLatencySelectionChangesOnUnchangedSubscription(t *testing.T) {
 	}
 }
 
-func TestLatencySelectionNeedsMaterialGainAfterCooldown(t *testing.T) {
+func TestAutomaticSelectionPrefersPriorityThenName(t *testing.T) {
 	e, r, raw := setupEngine(t)
-	*raw = uri(testUUID, "FI") + "\n" + uri("00000000-0000-4000-8000-000000000002", "DE")
+	*raw = uri(testUUID, "_VL_2026_11_20") + "\n" + uri("00000000-0000-4000-8000-000000000002", "_VL_2026_11_19") + "\n" + uri("00000000-0000-4000-8000-000000000003", "VL_2026_11_18")
 	if err := e.Sync(true); err != nil {
 		t.Fatal(err)
 	}
@@ -336,60 +338,41 @@ func TestLatencySelectionNeedsMaterialGainAfterCooldown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := s.Active[0].Tag
-	if other == s.Selected {
-		other = s.Active[1].Tag
+	byName := map[string]string{}
+	for _, node := range s.Active {
+		byName[node.Name] = node.Tag
 	}
-	e.C.KeySwitchMinImprovementMS = 80
-	e.C.KeySwitchMinImprovementPercent = 20
-	e.C.KeySwitchCooldownSeconds = 1800
-	r.latencies = map[string]time.Duration{s.Selected: 500 * time.Millisecond, other: 100 * time.Millisecond}
-	chosen, err := e.fastest(s.Active, s.Selected, e.Now().Add(-5*time.Minute))
-	if err != nil || chosen != s.Selected {
-		t.Fatalf("cooldown ignored: %s, %v", chosen, err)
+	early, late, plain := byName["_VL_2026_11_19"], byName["_VL_2026_11_20"], byName["VL_2026_11_18"]
+	if s.Selected != early {
+		t.Fatalf("name ordering selected %s instead of %s", s.Selected, early)
 	}
-	r.latencies[other] = 450 * time.Millisecond
-	chosen, err = e.fastest(s.Active, s.Selected, e.Now().Add(-time.Hour))
-	if err != nil || chosen != s.Selected {
-		t.Fatalf("small gain switched key: %s, %v", chosen, err)
-	}
-	r.latencies[other] = 100 * time.Millisecond
-	chosen, err = e.fastest(s.Active, s.Selected, e.Now().Add(-time.Hour))
-	if err != nil || chosen != other {
-		t.Fatalf("material gain ignored: %s, %v", chosen, err)
-	}
-	r.failedTags = map[string]bool{s.Selected: true}
-	chosen, err = e.fastest(s.Active, s.Selected, e.Now().Add(-time.Minute))
-	if err != nil || chosen != other {
-		t.Fatalf("failed active key was retained: %s, %v", chosen, err)
-	}
-}
 
-func TestLatencySelectionKeepsHealthyIncumbentAfterFastestSiteFailure(t *testing.T) {
-	e, r, raw := setupEngine(t)
-	*raw = uri(testUUID, "FI") + "\n" + uri("00000000-0000-4000-8000-000000000002", "DE") + "\n" + uri("00000000-0000-4000-8000-000000000003", "US")
-	if err := e.Sync(true); err != nil {
-		t.Fatal(err)
-	}
-	s, err := e.state()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var peers []string
-	for _, n := range s.Active {
-		if n.Tag != s.Selected {
-			peers = append(peers, n.Tag)
+	r.latencies = map[string]time.Duration{early: 500 * time.Millisecond, late: 10 * time.Millisecond, plain: 50 * time.Millisecond}
+	for _, tag := range []string{early, late} {
+		if err := e.SetKeyPriority(tag, 30); err != nil {
+			t.Fatal(err)
 		}
 	}
-	r.latencies = map[string]time.Duration{s.Selected: 100 * time.Millisecond, peers[0]: 10 * time.Millisecond, peers[1]: 120 * time.Millisecond}
-	r.urlFailures = map[string]bool{peers[0]: true}
-	selected, err := e.fastest(s.Active, s.Selected, e.Now().Add(-time.Hour))
-	if err != nil || selected != s.Selected {
-		t.Fatalf("slower peer displaced reachable incumbent after site failure: %s, %v", selected, err)
+	chosen, err := e.bestVerifiedKey(s.Active)
+	if err != nil || chosen != early {
+		t.Fatalf("equal priorities did not use the complete name: %s, %v", chosen, err)
+	}
+
+	if err := e.SetKeyPriority(plain, 100); err != nil {
+		t.Fatal(err)
+	}
+	chosen, err = e.bestVerifiedKey(s.Active)
+	if err != nil || chosen != plain {
+		t.Fatalf("priority did not outrank name: %s, %v", chosen, err)
+	}
+	r.urlFailures = map[string]bool{plain: true}
+	chosen, err = e.bestVerifiedKey(s.Active)
+	if err != nil || chosen != early {
+		t.Fatalf("unhealthy top priority did not fall through: %s, %v", chosen, err)
 	}
 }
 
-func TestSyncKeepsWorkingKeyUntilCooldownAndGain(t *testing.T) {
+func TestSyncReevaluatesKeyPriorityWithoutChangingSubscription(t *testing.T) {
 	e, r, raw := setupEngine(t)
 	*raw = uri(testUUID, "FI") + "\n" + uri("00000000-0000-4000-8000-000000000002", "DE")
 	if err := e.Sync(true); err != nil {
@@ -401,34 +384,16 @@ func TestSyncKeepsWorkingKeyUntilCooldownAndGain(t *testing.T) {
 	if other == initial {
 		other = s.Active[1].Tag
 	}
-	e.C.KeySwitchMinImprovementMS = 80
-	e.C.KeySwitchMinImprovementPercent = 20
-	e.C.KeySwitchCooldownSeconds = 1800
-	r.latencies = map[string]time.Duration{initial: 500 * time.Millisecond, other: 100 * time.Millisecond}
+	if err := e.SetKeyPriority(other, 5); err != nil {
+		t.Fatal(err)
+	}
+	r.latencies = map[string]time.Duration{initial: 50 * time.Millisecond, other: 500 * time.Millisecond}
 	if err := e.Sync(false); err != nil {
 		t.Fatal(err)
 	}
 	s, _ = e.state()
-	if s.Selected != initial {
-		t.Fatal("sync switched during cooldown")
-	}
-	clock := e.Now().Add(time.Hour)
-	e.Now = func() time.Time { return clock }
-	r.latencies[other] = 450 * time.Millisecond
-	if err := e.Sync(false); err != nil {
-		t.Fatal(err)
-	}
-	s, _ = e.state()
-	if s.Selected != initial {
-		t.Fatal("sync switched for a small gain")
-	}
-	r.latencies[other] = 100 * time.Millisecond
-	if err := e.Sync(false); err != nil {
-		t.Fatal(err)
-	}
-	s, _ = e.state()
-	if s.Selected != other {
-		t.Fatal("sync ignored large gain after cooldown")
+	if s.Selected != other || r.override != other {
+		t.Fatal("unchanged subscription ignored adjusted priority")
 	}
 }
 
@@ -608,6 +573,9 @@ func TestCheckKeyTriesNextPeerWhenFirstCannotBeApplied(t *testing.T) {
 	}
 	r.failedTags = map[string]bool{s.Selected: true}
 	r.latencies = map[string]time.Duration{peers[0]: 10 * time.Millisecond, peers[1]: 30 * time.Millisecond}
+	if err := e.SetKeyPriority(peers[0], 50); err != nil {
+		t.Fatal(err)
+	}
 	r.probeFailsOn = map[string]int{peers[0]: r.probeCounts[peers[0]] + 2}
 	selected, err := e.CheckKey()
 	if err != nil || selected != peers[1] || r.override != peers[1] || e.pending() {
@@ -876,8 +844,8 @@ func TestHoldPreventsFetchingAndGC(t *testing.T) {
 	if er := e.Hold(true); er != nil {
 		t.Fatal(er)
 	}
-	if er := e.Sync(false); er != nil {
-		t.Fatal(er)
+	if er := e.Sync(false); !errors.Is(er, ErrSubscriptionHeld) {
+		t.Fatalf("held sync must return an explicit error: %v", er)
 	}
 	if er := e.GC(); er == nil {
 		t.Fatal("gc should reject hold")

@@ -32,7 +32,7 @@ func (e *Engine) Automatic() (string, error) {
 	if _, err = e.checkDisk(s); err != nil {
 		return "", err
 	}
-	best, err := e.fastest(s.Active, s.Selected, time.Time{})
+	best, err := e.bestVerifiedKey(s.Active)
 	if err != nil {
 		return s.Selected, err
 	}

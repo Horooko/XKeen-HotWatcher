@@ -43,7 +43,7 @@ async function app() {
   const context = {
     document: { hidden: false, getElementById: id => { assert(elements.has(id), `unknown ID ${id}`); return elements.get(id); }, querySelectorAll: () => [],
       createElement: tag => { if (!/^[a-z][a-z0-9-]*$/i.test(tag)) throw new Error('Document.createElement: Invalid element name'); return new Element(tag); },
-      createDocumentFragment: () => new Element('#fragment') },
+      createElementNS: (_, tag) => new Element(tag), createDocumentFragment: () => new Element('#fragment') },
     location: { hash: '#keys' }, window: { scrollTo() {}, addEventListener() {} },
     setInterval: (fn, delay) => { intervals.push({ fn, delay }); }, setTimeout: (fn, delay) => { timers.push({ fn, delay }); }, console,
     Blob, URL: { createObjectURL: blob => { downloads.push(blob); return 'blob:test'; }, revokeObjectURL() {} },
@@ -104,16 +104,101 @@ test('auto mode preserves an emergency tagged selection and shows why key choice
   assert.equal(a.elements.get('selectedOrigin').hidden, false);
   assert.match(a.elements.get('emergencyCurrent').textContent, /сейчас выбран/);
   assert.match(a.elements.get('keysBody').textContent, /Аварийная пометка/);
-  assert.match(a.elements.get('keysWarning').textContent, /журнал hard-sync/);
-  assert.match(a.elements.get('keysWarning').textContent, /не блокирует смену ключа/);
+  assert.match(a.elements.get('keysWarning').textContent, /журнал прерванной прямой синхронизации/);
+  assert.match(a.elements.get('keysWarning').textContent, /Восстановление в разделе «Система»/);
   assert.match(a.elements.get('keysWarning').textContent, /Последняя синхронизация завершилась ошибкой/);
-  assert.match(a.elements.get('keysWarning').textContent, /У всех 19 ключей нет результатов проверки/);
+  assert.doesNotMatch(a.elements.get('keysWarning').textContent, /нет результатов проверки/);
+  assert.equal(a.elements.get('recoverButton').disabled, false);
+  assert.equal(a.elements.get('abortButton').hidden, true);
   assert.equal(a.elements.get('keysWarning').hidden, false);
   a.setSession();
   await a.elements.get('autoButton').listeners.click();
   const action = a.calls.find(c => c.url === '/api/action');
   assert.deepEqual(JSON.parse(action.options.body), { action: 'auto', tag: '' });
 });
+test('unapplied subscription key offers manual selection regardless of URL Test result', async () => {
+  const a = await app();
+  const key = { tag: 'main--VL-new', name: '_VL_2026_11_20', Latest: true, Applied: false, url_check: { passed: false } };
+  a.renderOverview(fixture({ keys: { Keys: [key] } }));
+  const body = a.elements.get('keysBody');
+  assert.match(body.textContent, /Из подписки/);
+  assert.match(body.textContent, /URL Test не пройден/);
+  const select = body.querySelectorAll('button').find(button => button.textContent === 'Добавить и выбрать');
+  assert.equal(select.disabled, false);
+  a.setSession();
+  await select.listeners.click();
+  const action = a.calls.find(call => call.url === '/api/action');
+  assert.deepEqual(JSON.parse(action.options.body), { action: 'select', tag: key.tag });
+});
+
+test('priority defaults to zero, retains a draft after polling and saves a valid value', async () => {
+  const a = await app();
+  const key = { tag: 'main--VL-priority', name: '_VL_2026_11_20', Latest: true, Applied: false };
+  let stored = 0;
+  const data = () => fixture({ keys: { Keys: [{ ...key, priority: stored }] } });
+  a.context.fetch = async (url, options) => {
+    a.calls.push({ url, options });
+    if (url === '/api/key-priorities') stored = JSON.parse(options.body).priorities[key.tag];
+    return { ok: true, json: async () => url === '/api/overview' ? data() : { priority: stored } };
+  };
+  a.setSession();
+  a.renderOverview(data());
+  const body = a.elements.get('keysBody');
+  let form = body.querySelector('form');
+  const input = form.querySelector('input');
+  assert.equal(input.value, '0');
+  input.value = '101';
+  input.listeners.input();
+  await form.listeners.submit({ preventDefault() {} });
+  assert.equal(a.calls.some(call => call.url === '/api/key-priorities'), false);
+
+  input.value = '80';
+  input.listeners.input();
+  a.renderOverview(fixture({ keys: { Keys: [{ ...key, priority: 0, checked: true }] } }));
+  form = body.querySelector('form');
+  assert.equal(form.querySelector('input').value, '80');
+  await form.listeners.submit({ preventDefault() {} });
+  const request = a.calls.find(call => call.url === '/api/key-priorities');
+  assert.deepEqual(JSON.parse(request.options.body), { priorities: { [key.tag]: 80 } });
+  assert.equal(body.querySelector('form').querySelector('input').value, '80');
+  assert.equal(a.elements.get('saveKeyPriorities').disabled, true);
+});
+
+test('one batch saves group assignments and drafts hidden by a filter', async () => {
+  const a = await app();
+  const keys = ['Alpha One', 'Alpha Two', 'Beta'].map((name, index) => ({ tag: 'key-' + index, name, priority: 0, Applied: true }));
+  const state = () => fixture({ keys: { Keys: keys.map(key => ({ ...key })) } });
+  a.context.fetch = async (url, options) => {
+    a.calls.push({ url, options });
+    if (url === '/api/key-priorities') {
+      const { priorities } = JSON.parse(options.body);
+      for (const key of keys) if (key.tag in priorities) key.priority = priorities[key.tag];
+    }
+    return { ok: true, json: async () => url === '/api/overview' ? state() : { saved: 3 } };
+  };
+  a.setSession();
+  a.renderOverview(state());
+  const elements = a.elements;
+  const rows = elements.get('keysBody');
+  const beta = rows.children[2].querySelector('form').querySelector('input');
+  beta.value = '5';
+  beta.listeners.input();
+  elements.get('keySearch').value = 'alpha';
+  elements.get('keySearch').listeners.input();
+  const select = elements.get('selectVisibleKeys');
+  select.checked = true;
+  select.listeners.change();
+  elements.get('bulkKeyPriority').value = '42';
+  elements.get('bulkKeyPriority').listeners.input();
+  elements.get('applyBulkKeyPriority').listeners.click();
+  assert.match(elements.get('saveKeyPriorities').textContent, /3/);
+  await elements.get('saveKeyPriorities').listeners.click();
+  const requests = a.calls.filter(call => call.url === '/api/key-priorities');
+  assert.equal(requests.length, 1);
+  assert.deepEqual(JSON.parse(requests[0].options.body), { priorities: { 'key-0': 42, 'key-1': 42, 'key-2': 5 } });
+  assert.equal(elements.get('saveKeyPriorities').disabled, true);
+});
+
 test('emergency removal addresses the displayed key and shows TLS filtering', async () => {
   const a = await app();
   const emergency = { tag: 'main--VL-rescue', name: 'Резерв', Emergency: true, Applied: true };
@@ -310,16 +395,20 @@ test('empty key inventories are rendered without throwing', async () => {
   assert.equal(a.elements.get('keysBody').children.length, 0);
   assert.equal(a.elements.get('keysEmpty').hidden, false);
 });
-test('background URL Test shows sweep progress and persists its switch', async () => {
+test('active automatic pin is identified and both URL Test controls share its setting', async () => {
   const a = await app();
-  a.renderOverview(fixture({ url_monitor: { enabled: true, state: 'scanning', site: 'https://github.com/', message: 'Ошибка повторилась', checked_keys: 2, total_keys: 25, results: [{name:'DEU_4',ok:false},{name:'FI',ok:true}] } }));
+  a.renderOverview(fixture({ status: { adopted: true, selection_mode: 'auto', balancer_pin_matches: true }, keys: { Keys: [{ tag: 'main--VL-1', name: 'FI', Selected: true, Applied: true }] }, url_monitor: { enabled: true, state: 'scanning', site: 'https://github.com/', message: 'Ошибка повторилась', checked_keys: 2, total_keys: 25, results: [{name:'DEU_4',ok:false},{name:'FI',ok:true}] } }));
+  assert.equal(a.elements.get('modeTitle').textContent, 'Закреплён автоматически');
+  assert.equal(a.elements.get('modeSelectedKey').textContent, 'FI');
   assert.equal(a.elements.get('urlMonitorEnabled').checked, true);
+  assert.equal(a.elements.get('pinnedURLMonitor').checked, true);
   assert.match(a.elements.get('urlMonitorState').textContent, /github.com.*2\/25/);
-  assert.match(a.elements.get('urlMonitorResults').textContent, /× DEU_4.*✓ FI/);
+  assert.match(a.elements.get('urlMonitorResults').textContent, /Сбой: DEU_4.*Успешно: FI/);
   assert.equal(a.elements.has('economyChecks'), false);
   a.setSession();
-  a.elements.get('urlMonitorEnabled').checked = false;
-  await a.elements.get('urlMonitorEnabled').listeners.change();
+  a.elements.get('pinnedURLMonitor').checked = false;
+  await a.elements.get('pinnedURLMonitor').listeners.change();
+  assert.equal(a.elements.get('urlMonitorEnabled').checked, false);
   const save = a.calls.find(c => c.url === '/api/url-monitor');
   assert.equal(save.options.method, 'PUT');
   assert.deepEqual(JSON.parse(save.options.body), { enabled: false });

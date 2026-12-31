@@ -12,20 +12,21 @@ import (
 const URLMonitorInterval = 15 * time.Second
 
 type URLMonitor struct {
-	Enabled         bool                  `json:"enabled"`
-	IntervalSeconds int                   `json:"interval_seconds"`
-	Site            string                `json:"site,omitempty"`
-	Tag             string                `json:"tag,omitempty"`
-	CheckedAt       time.Time             `json:"checked_at,omitempty"`
-	NextAt          time.Time             `json:"next_at,omitempty"`
-	State           string                `json:"state"`
-	Message         string                `json:"message"`
-	CheckedKeys     int                   `json:"checked_keys"`
-	TotalKeys       int                   `json:"total_keys"`
-	SwitchedTo      string                `json:"switched_to,omitempty"`
-	Remaining       []string              `json:"remaining,omitempty"`
-	Sites           []string              `json:"sites,omitempty"`
-	Results         []URLMonitorKeyResult `json:"results,omitempty"`
+	Enabled          bool                  `json:"enabled"`
+	IntervalSeconds  int                   `json:"interval_seconds"`
+	Site             string                `json:"site,omitempty"`
+	ConfirmationSite string                `json:"confirmation_site,omitempty"`
+	Tag              string                `json:"tag,omitempty"`
+	CheckedAt        time.Time             `json:"checked_at,omitempty"`
+	NextAt           time.Time             `json:"next_at,omitempty"`
+	State            string                `json:"state"`
+	Message          string                `json:"message"`
+	CheckedKeys      int                   `json:"checked_keys"`
+	TotalKeys        int                   `json:"total_keys"`
+	SwitchedTo       string                `json:"switched_to,omitempty"`
+	Remaining        []string              `json:"remaining,omitempty"`
+	Sites            []string              `json:"sites,omitempty"`
+	Results          []URLMonitorKeyResult `json:"results,omitempty"`
 }
 type URLMonitorKeyResult struct {
 	Tag  string `json:"tag"`
@@ -67,8 +68,8 @@ func (e *Engine) saveMonitor(m URLMonitor) error {
 }
 
 // URLMonitorTick must run under the common operation lock. Slow checks never
-// overlap; overdue ticks are skipped without building a queue. Failed sites
-// trigger a confirmed, same-site sweep; failures of every key never switch.
+// overlap; overdue ticks are skipped without building a queue. Automatic
+// failover requires a confirmed failure on two distinct sites.
 func (e *Engine) URLMonitorTick() (resultErr error) {
 	m, err := e.URLMonitorStatus()
 	if err != nil || !m.Enabled {
@@ -100,19 +101,36 @@ func (e *Engine) URLMonitorTick() (resultErr error) {
 	if err != nil {
 		return err
 	}
-	// Editing the site list invalidates the old round immediately.
-	if !slices.Equal(m.Sites, sites) {
-		m.Remaining = nil
-		m.Sites = slices.Clone(sites)
+	// Site edits, a new route and stale sweep progress start a fresh round.
+	sameSites := slices.Equal(m.Sites, sites)
+	resume := sameSites && m.State == "scanning" && m.ConfirmationSite != "" && m.Tag == s.Selected && !m.NextAt.IsZero() &&
+		e.Now().Sub(m.NextAt) < time.Minute && m.TotalKeys == len(s.Active) && len(m.Results) > 0
+	checkedTags := make(map[string]bool, len(m.Results))
+	if resume {
+		for _, result := range m.Results {
+			if _, ok := findNode(s.Active, result.Tag); !ok || checkedTags[result.Tag] {
+				resume = false
+				break
+			}
+			checkedTags[result.Tag] = true
+		}
 	}
-	if len(m.Remaining) == 0 {
-		m.Remaining = slices.Clone(sites)
-		rand.Shuffle(len(m.Remaining), func(i, j int) { m.Remaining[i], m.Remaining[j] = m.Remaining[j], m.Remaining[i] })
+	if !resume {
+		if !sameSites {
+			m.Remaining = nil
+			m.Sites = slices.Clone(sites)
+		}
+		if len(m.Remaining) == 0 {
+			m.Remaining = slices.Clone(sites)
+			rand.Shuffle(len(m.Remaining), func(i, j int) { m.Remaining[i], m.Remaining[j] = m.Remaining[j], m.Remaining[i] })
+		}
+		m.Site, m.Remaining = m.Remaining[0], m.Remaining[1:]
+		m.ConfirmationSite = ""
+		m.State, m.Message = "checking", "Проверяю случайный сайт через текущий ключ"
+		m.CheckedKeys, m.TotalKeys, m.SwitchedTo, m.Results = 0, 1, "", nil
+		clear(checkedTags)
 	}
-	m.Site, m.Remaining = m.Remaining[0], m.Remaining[1:]
 	m.Tag, m.CheckedAt, m.NextAt = s.Selected, e.Now(), time.Time{}
-	m.State, m.Message = "checking", "Проверяю случайный сайт через текущий ключ"
-	m.CheckedKeys, m.TotalKeys, m.SwitchedTo, m.Results = 0, 1, "", nil
 	if err := e.saveMonitor(m); err != nil {
 		return err
 	}
@@ -120,6 +138,9 @@ func (e *Engine) URLMonitorTick() (resultErr error) {
 		m.NextAt = m.CheckedAt.Add(URLMonitorInterval)
 		if !m.NextAt.After(e.Now()) {
 			m.NextAt = e.Now().Add(URLMonitorInterval)
+		}
+		if m.State == "scanning" && resultErr == nil {
+			m.NextAt = e.Now().Add(3 * time.Second)
 		}
 		if resultErr != nil {
 			m.State, m.Message = "error", "Проверка прервана; текущий выбор сохранён. Проверьте состояние операций."
@@ -173,79 +194,118 @@ func (e *Engine) URLMonitorTick() (resultErr error) {
 		}
 		return nil
 	}
-	check := func(n Node) bool {
-		report, err := runtime.URLTest(n, []string{m.Site})
-		return err == nil && report.Passed && len(report.Results) == 1 && report.Results[0].OK
+	probe := func(n Node, sites []string) (int, error) {
+		report, err := runtime.URLTest(n, sites)
+		if err != nil {
+			return 0, err
+		}
+		if len(report.Results) != len(sites) {
+			return 0, errors.New("URL Test не вернул результаты проверки")
+		}
+		passed := 0
+		for _, result := range report.Results {
+			if !result.Completed {
+				return 0, errors.New("URL Test не завершил проверку сайтов")
+			}
+			if result.OK {
+				passed++
+			}
+		}
+		return passed, nil
 	}
-	if check(node) {
-		m.State, m.Message, m.CheckedKeys = "ok", "Сайт доступен через текущий ключ", 1
+	primary := []string{m.Site}
+	passed, err := probe(node, primary)
+	if err != nil {
+		return err
+	}
+	if passed > 0 {
+		m.State, m.Message, m.CheckedKeys, m.TotalKeys, m.Results = "ok", "Сайт доступен через текущий ключ", 1, 1, nil
 		return nil
 	}
-	// Confirm the current key's error before looking for a replacement.
+	if len(sites) < 2 {
+		m.State, m.Message, m.CheckedKeys = "site-failed", "Сайт не ответил. Для автоматической смены нужны проверки двух сайтов", 1
+		return nil
+	}
 	if err := interrupted(); err != nil {
 		return err
 	}
-	if check(node) {
-		m.State, m.Message, m.CheckedKeys = "ok", "Повторная проверка прошла; ключ сохранён", 1
-		return nil
+	if m.ConfirmationSite == "" {
+		for _, site := range sites {
+			if site != m.Site {
+				m.ConfirmationSite = site
+				break
+			}
+		}
 	}
-	m.State, m.Message, m.TotalKeys = "scanning", "Ошибка повторилась; проверяю этот сайт через все ключи", len(s.Active)
-	m.CheckedKeys = 1
-	m.Results = append(m.Results, URLMonitorKeyResult{Tag: node.Tag, Name: safeLabel(node.Name), OK: false})
-	if err := e.saveMonitor(m); err != nil {
+	confirmation := []string{m.Site, m.ConfirmationSite}
+	passed, err = probe(node, confirmation)
+	if err != nil {
 		return err
 	}
-	var replacements []Node
-	for _, candidate := range s.Active {
-		if candidate.Tag == s.Selected {
-			continue
-		}
-		if err := interrupted(); err != nil {
-			return err
-		}
-		passed := check(candidate)
-		m.CheckedKeys++
-		m.Results = append(m.Results, URLMonitorKeyResult{Tag: candidate.Tag, Name: safeLabel(candidate.Name), OK: passed})
-		if passed {
-			replacements = append(replacements, candidate)
-		}
+	if passed == len(confirmation) {
+		m.State, m.Message, m.CheckedKeys, m.TotalKeys, m.Results = "ok", "Повторная проверка прошла. Текущий ключ сохранён", 1, 1, nil
+		return nil
+	}
+	if passed > 0 {
+		m.State, m.Message, m.CheckedKeys, m.TotalKeys, m.Results = "site-failed", "Хотя бы один сайт ответил. Текущий ключ сохранён", 1, 1, nil
+		return nil
+	}
+	if !resume {
+		m.State, m.Message, m.TotalKeys = "scanning", "Два сайта не ответили. Ищу рабочий ключ", len(s.Active)
+		m.CheckedKeys = 1
+		m.Results = append(m.Results, URLMonitorKeyResult{Tag: node.Tag, Name: safeLabel(node.Name), OK: false})
+		checkedTags[node.Tag] = true
 		if err := e.saveMonitor(m); err != nil {
 			return err
 		}
 	}
-	if len(replacements) == 0 {
-		m.State, m.Message = "unavailable", "Сайт не открылся ни через один ключ; текущий ключ сохранён"
-		return nil
+	ordered, err := e.rankedKeys(s.Active)
+	if err != nil {
+		return err
 	}
-	// The sweep may be long: recheck candidates before committing. If the
-	// first one has degraded, another passing candidate may still be usable.
-	slices.SortStableFunc(replacements, func(a, b Node) int {
-		if a.Emergency == b.Emergency {
-			return 0
-		}
-		if a.Emergency {
-			return 1
-		}
-		return -1
-	})
-	for _, candidate := range replacements {
-		if err := interrupted(); err != nil {
-			return err
-		}
-		if !check(candidate) {
+	attempts := 0
+	for _, candidate := range ordered {
+		if candidate.Tag == s.Selected || checkedTags[candidate.Tag] {
 			continue
 		}
 		if err := interrupted(); err != nil {
 			return err
 		}
-		if err := e.selectNode(candidate.Tag, true, false); err != nil {
+		// Release the operation lock between chunks so an outage on one site
+		// cannot hold up edits or sync while every key is checked.
+		if attempts == 4 || (attempts > 0 && e.Now().Sub(m.CheckedAt) >= 15*time.Second) {
+			m.Message = "Остальные ключи проверю в следующем цикле"
+			return nil
+		}
+		attempts++
+		passedCount, probeErr := probe(candidate, confirmation)
+		passed := probeErr == nil && passedCount == len(confirmation)
+		if passed {
+			if err := interrupted(); err != nil {
+				return err
+			}
+			passedCount, probeErr = probe(candidate, confirmation)
+			passed = probeErr == nil && passedCount == len(confirmation)
+		}
+		m.CheckedKeys++
+		m.Results = append(m.Results, URLMonitorKeyResult{Tag: candidate.Tag, Name: safeLabel(candidate.Name), OK: passed})
+		if !passed {
+			if err := e.saveMonitor(m); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := interrupted(); err != nil {
 			return err
 		}
-		m.SwitchedTo, m.State, m.Message = candidate.Tag, "switched", "Выбран ключ, через который сайт доступен: "+safeLabel(candidate.Name)
-		e.event("url_monitor_switched", map[string]any{"from": s.Selected, "to": candidate.Tag, "site": m.Site})
+		if err := e.applySelection(candidate.Tag, false, false, false); err != nil {
+			return err
+		}
+		m.SwitchedTo, m.State, m.Message = candidate.Tag, "switched", "Оба сайта доступны через новый ключ: "+safeLabel(candidate.Name)
+		e.event("url_monitor_switched", map[string]any{"from": s.Selected, "to": candidate.Tag, "site": m.Site, "confirmation_site": m.ConfirmationSite})
 		return nil
 	}
-	m.State, m.Message = "unavailable", "Кандидаты не прошли повторную проверку; текущий ключ сохранён"
+	m.State, m.Message = "unavailable", "Ключ, через который отвечают оба сайта, не найден. Текущий выбор сохранён"
 	return nil
 }
 

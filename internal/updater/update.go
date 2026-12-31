@@ -517,6 +517,31 @@ func readJournal() (Journal, error) {
 	e = strictJSON(b, &j)
 	return j, e
 }
+
+// InstalledIntegrity reports a read-only summary without returning binary hashes.
+func InstalledIntegrity() (version, result string) {
+	s := readState()
+	if s.Invalid {
+		return "", "invalid"
+	}
+	if _, err := readJournal(); err == nil {
+		return s.Installed, "pending"
+	} else if !os.IsNotExist(err) {
+		return s.Installed, "invalid"
+	}
+	if s.InstalledHash == "" {
+		return s.Installed, "unrecorded"
+	}
+	hash, err := hashFile(Binary)
+	if err != nil {
+		return s.Installed, "unreadable"
+	}
+	if hash != s.InstalledHash {
+		return s.Installed, "mismatch"
+	}
+	return s.Installed, "ok"
+}
+
 func hashFile(p string) (string, error) {
 	s, e := os.Lstat(p)
 	if e != nil {

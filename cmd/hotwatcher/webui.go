@@ -248,10 +248,14 @@ func apiError(out http.ResponseWriter, status int, message string) {
 }
 
 func decodeRequest(r *http.Request, target any) error {
+	return decodeRequestWithLimit(r, target, 8193)
+}
+
+func decodeRequestWithLimit(r *http.Request, target any, limit int64) error {
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		return errors.New("ожидается JSON")
 	}
-	decoder := json.NewDecoder(io.LimitReader(r.Body, 8193))
+	decoder := json.NewDecoder(io.LimitReader(r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		return errors.New("неверный JSON")
@@ -372,7 +376,7 @@ func (w *webUI) handler() http.Handler {
 				warnings = append(warnings, err.Error())
 			}
 		}
-		jsonResponse(out, 200, map[string]any{"version": hw.Version, "status": status, "system": system, "keys": keys, "sites": sites, "economy_checks": economy, "live_probes_allowed": true, "url_monitor": monitor, "last_test": last, "recovery": recovery, "warnings": warnings})
+		jsonResponse(out, 200, map[string]any{"version": hw.Version, "status": status, "system": system, "keys": keys, "sites": sites, "economy_checks": economy, "live_probes_allowed": true, "url_monitor": monitor, "subscription_schedule": w.engine.SubscriptionSchedule(), "last_test": last, "recovery": recovery, "warnings": warnings})
 	})
 	mux.HandleFunc("GET /api/job", func(out http.ResponseWriter, r *http.Request) {
 		if _, ok := w.session(r); !ok {
@@ -383,6 +387,40 @@ func (w *webUI) handler() http.Handler {
 		job := w.job
 		w.mu.Unlock()
 		jsonResponse(out, 200, job)
+	})
+	mux.HandleFunc("PUT /api/subscription/schedule", func(out http.ResponseWriter, r *http.Request) {
+		session, ok := w.session(r)
+		if !ok || !w.csrfOK(r, session) {
+			apiError(out, 403, "доступ запрещён")
+			return
+		}
+		var input struct {
+			IntervalMinutes *int `json:"interval_minutes"`
+		}
+		if err := decodeRequest(r, &input); err != nil {
+			apiError(out, 400, err.Error())
+			return
+		}
+		if input.IntervalMinutes == nil || !hw.ValidSubscriptionInterval(*input.IntervalMinutes) {
+			apiError(out, 400, "укажите целое число минут от 0")
+			return
+		}
+		if err := w.engine.YieldURLMonitor(); err != nil {
+			apiError(out, 500, "не удалось передать приоритет ручной операции")
+			return
+		}
+		err := hw.WithLockWaitNamed(w.config, "web subscription schedule", 30*time.Second, func() error {
+			return w.engine.SetSubscriptionInterval(*input.IntervalMinutes)
+		})
+		if errors.Is(err, hw.ErrBusy) {
+			apiError(out, 409, w.busyOperationError().Error())
+			return
+		}
+		if err != nil {
+			apiError(out, 500, "не удалось сохранить интервал автосинхронизации")
+			return
+		}
+		jsonResponse(out, 200, w.engine.SubscriptionSchedule())
 	})
 	mux.HandleFunc("GET /api/activity", func(out http.ResponseWriter, r *http.Request) {
 		if _, ok := w.session(r); !ok {
@@ -619,6 +657,57 @@ func (w *webUI) handler() http.Handler {
 		}
 		jsonResponse(out, 200, map[string]bool{"saved": true})
 	})
+	mux.HandleFunc("PUT /api/key-priority", func(out http.ResponseWriter, r *http.Request) {
+		session, ok := w.session(r)
+		if !ok || !w.csrfOK(r, session) {
+			apiError(out, 403, "доступ запрещён")
+			return
+		}
+		var input struct {
+			Tag      string `json:"tag"`
+			Priority *int   `json:"priority"`
+		}
+		if err := decodeRequest(r, &input); err != nil || input.Priority == nil || *input.Priority < 0 || *input.Priority > 100 ||
+			input.Tag == "" || len(input.Tag) > 128 || strings.ContainsAny(input.Tag, "\r\n") {
+			apiError(out, 400, "укажите ключ и целый приоритет от 0 до 100")
+			return
+		}
+		err := w.saveKeyPriorities(map[string]int{input.Tag: *input.Priority})
+		if err != nil {
+			apiError(out, 409, err.Error())
+			return
+		}
+		jsonResponse(out, 200, map[string]int{"priority": *input.Priority})
+	})
+	mux.HandleFunc("PUT /api/key-priorities", func(out http.ResponseWriter, r *http.Request) {
+		session, ok := w.session(r)
+		if !ok || !w.csrfOK(r, session) {
+			apiError(out, 403, "доступ запрещён")
+			return
+		}
+		var input struct {
+			Priorities map[string]*int `json:"priorities"`
+		}
+		r.Body = http.MaxBytesReader(out, r.Body, 72*1024)
+		if err := decodeRequestWithLimit(r, &input, 72*1024+1); err != nil || len(input.Priorities) == 0 || len(input.Priorities) > 512 {
+			apiError(out, 400, "укажите от 1 до 512 ключей с приоритетами")
+			return
+		}
+		changes := make(map[string]int, len(input.Priorities))
+		for tag, priority := range input.Priorities {
+			if tag == "" || len(tag) > 128 || strings.ContainsAny(tag, "\r\n") || priority == nil || *priority < 0 || *priority > 100 {
+				apiError(out, 400, "укажите ключи и целые приоритеты от 0 до 100")
+				return
+			}
+			changes[tag] = *priority
+		}
+		err := w.saveKeyPriorities(changes)
+		if err != nil {
+			apiError(out, 409, err.Error())
+			return
+		}
+		jsonResponse(out, 200, map[string]int{"saved": len(changes)})
+	})
 	mux.HandleFunc("PUT /api/token", func(out http.ResponseWriter, r *http.Request) {
 		session, ok := w.session(r)
 		if !ok || !w.csrfOK(r, session) {
@@ -733,6 +822,19 @@ func (w *webUI) handler() http.Handler {
 		}
 		mux.ServeHTTP(out, r)
 	})
+}
+
+func (w *webUI) saveKeyPriorities(changes map[string]int) error {
+	if err := w.engine.YieldURLMonitor(); err != nil {
+		return errors.New("не удалось передать приоритет ручной операции")
+	}
+	err := hw.WithLockWaitNamed(w.config, "web key priority", 30*time.Second, func() error {
+		return w.engine.SetKeyPriorities(changes)
+	})
+	if errors.Is(err, hw.ErrBusy) {
+		return w.busyOperationError()
+	}
+	return err
 }
 
 func webActionAllowed(action string) bool {
@@ -858,9 +960,9 @@ func (w *webUI) runAction(id uint64, action, tag string, providers []string, aut
 			case "gc":
 				return w.engine.GC()
 			case "recover":
-				return w.engine.Recover()
+				return runRecovery(w.config, w.engine, false)
 			case "abort":
-				return w.engine.Abort()
+				return runRecovery(w.config, w.engine, true)
 			case "hold-on":
 				return w.engine.Hold(true)
 			case "hold-off":
@@ -868,40 +970,16 @@ func (w *webUI) runAction(id uint64, action, tag string, providers []string, aut
 			case "url-migrate":
 				return w.config.MigrateSubscriptionURL()
 			case "sync":
-				before, _ := w.engine.KeysSnapshot()
-				err := w.engine.Sync(false)
-				hw.WriteLastCheck(w.config, err == nil)
-				if err == nil {
-					after, snapshotErr := w.engine.KeysSnapshot()
-					if snapshotErr == nil {
-						previousNames := make(map[string]string, len(before.Keys))
-						for _, key := range before.Keys {
-							previousNames[key.Tag] = key.Name
-						}
-						fetched, applied, emergency, renamed := 0, 0, 0, 0
-						for _, key := range after.Keys {
-							if key.Latest {
-								fetched++
-							}
-							if key.Applied {
-								applied++
-							}
-							if key.Emergency {
-								emergency++
-							}
-							if previous, ok := previousNames[key.Tag]; ok && previous != key.Name {
-								renamed++
-							}
-						}
-						result = map[string]any{"fetched_nodes": fetched, "applied_nodes": applied, "emergency_nodes": emergency, "renamed_nodes": renamed, "fetched_at": after.FetchedAt, "skipped_tls": after.SkippedTLS}
-					}
+				syncResult, err := w.engine.SyncSubscription()
+				if syncResult.FetchedAt != nil {
+					result = syncResult
 				}
 				return err
 			case "check-key":
 				_, err := w.engine.CheckKey()
 				return err
 			case "select":
-				return w.engine.Select(tag)
+				return w.engine.SelectInventoryKey(tag)
 			case "pin":
 				return w.engine.Pin(tag)
 			case "auto":
@@ -945,6 +1023,8 @@ func (w *webUI) runAction(id uint64, action, tag string, providers []string, aut
 			w.job.State, w.job.Message = "succeeded", "Готово"
 			if action == "select" || action == "pin" {
 				w.job.Message = "Ключ выбран и закреплён. Новые соединения используют его; фоновый URL Test управляется отдельно."
+			} else if syncResult, ok := result.(hw.SubscriptionSyncResult); action == "sync" && ok {
+				w.job.Message = fmt.Sprintf("Из подписки применено %d из %d. Новых ключей: %d. Обновлено названий: %d. Убрано из рабочего списка: %d.", syncResult.AppliedNodes, syncResult.FetchedNodes, syncResult.NewNodes, syncResult.RenamedNodes, syncResult.RemovedNodes)
 			} else if action == "update-install" {
 				w.job.Message = "Установка завершена; проверьте новую версию панели"
 			} else if action == "dns-on" || action == "dns-off" {
